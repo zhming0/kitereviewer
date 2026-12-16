@@ -1,0 +1,425 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    ArrowRight,
+    ArrowLeft,
+    Check,
+    FlaskConical,
+    Plus,
+    Settings2,
+    GitPullRequest,
+    Building2,
+    ChevronsUpDown,
+    Play,
+    ShieldCheck,
+    Box,
+  } from "@lucide/svelte";
+  import {
+    defaults,
+    models,
+    repository,
+    type Reviewer,
+    type Settings,
+  } from "../shared/settings.ts";
+  let orgs: { name: string; slug: string }[] = [],
+    org = "",
+    clusters: { name: string; id: string }[] = [],
+    reviewers: Reviewer[] = [],
+    warnings: string[] = [];
+  let settings: Settings & { id?: string } = { ...defaults },
+    original: Reviewer | undefined;
+  let demo: boolean | undefined,
+    step = 0,
+    error = "",
+    busy = true,
+    owner = "";
+  function switchOrg(event: Event) {
+    org = (event.target as HTMLSelectElement).value;
+    void run(load);
+  }
+  let result: { post: { body: string }; diff: string } | undefined;
+  const steps = ["Workspace", "Review rules", "Confirm"];
+  const rows = {
+    model: "OpenAI model",
+    policy: "Shared policy",
+    updates: "Review new commits",
+    approve: "Allow approvals",
+  };
+  const display = (value: string | boolean) =>
+    typeof value === "boolean"
+      ? value
+        ? "Yes"
+        : "No"
+      : value || "Built-in only";
+  $: changes = (Object.keys(rows) as (keyof typeof rows)[]).filter(
+    (k) => !original || original[k] !== settings[k],
+  );
+  async function request(path: string) {
+    const res = await fetch("/" + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ org, settings }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw Error(data.error);
+    return data;
+  }
+  async function run(task: () => Promise<void>) {
+    busy = true;
+    error = "";
+    try {
+      await task();
+    } catch (e) {
+      error = (e as Error).message;
+    } finally {
+      busy = false;
+    }
+  }
+  function start(existing?: Reviewer) {
+    original = existing;
+    settings = existing
+      ? { ...existing }
+      : { ...defaults, cluster: clusters[0]?.id ?? "" };
+    step = existing ? 2 : 1;
+    result = undefined;
+    error = "";
+  }
+  async function load() {
+    step = 0;
+    reviewers = [];
+    clusters = [];
+    warnings = [];
+    ({ clusters, reviewers, warnings } = await request("list"));
+    if (!reviewers.length) start();
+  }
+  onMount(() => {
+    void run(async () => {
+      ({ demo, orgs } = await request("init"));
+      org = orgs[0]?.slug;
+      if (!org) throw Error("No accessible Buildkite organizations.");
+      await load();
+    });
+  });
+  async function save() {
+    const data = await request(original ? "edit" : "create");
+    if (data.manifest) {
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = `https://github.com${owner ? `/organizations/${encodeURIComponent(owner)}` : ""}/settings/apps/new?state=${data.state}`;
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "manifest";
+      input.value = JSON.stringify(data.manifest);
+      form.append(input);
+      document.body.append(form);
+      form.submit();
+      return;
+    }
+    if (!original) settings.id = data.id;
+    step = 4;
+  }
+</script>
+
+{#snippet kite()}
+  <svg
+    width="32"
+    height="36"
+    viewBox="0 0 32 36"
+    fill="none"
+    aria-hidden="true"
+  >
+    <path d="M2 10 25 1 31 17 12 31Z" fill="#6546ed" /><path
+      d="m2 10 18 4L25 1Z"
+      fill="#9785ff"
+    /><path d="m12 31 8-17 11 3Z" fill="#362283" /><path
+      d="M12 30q-3 6-10 3"
+      stroke="#6445ec"
+      stroke-width="2"
+    />
+  </svg>
+{/snippet}
+<header>
+  <div class="brand">{@render kite()}KiteReviewer</div>
+  {#if demo !== undefined}<span class="badge" class:live={!demo}>
+      <FlaskConical size={15} />{demo ? "Demo mode" : "Live mode"}
+    </span>{/if}
+</header>
+<main>
+  <div class="bar">
+    <button class="plain" disabled={busy} onclick={() => run(load)}>
+      <Box size={17} /> Reviewers
+    </button>
+    {#if org && step !== 1}<label class="org">
+        <Building2 size={16} /><select
+          aria-label="Buildkite organization"
+          disabled={busy}
+          value={org}
+          onchange={switchOrg}
+        >
+          {#each orgs as o}<option value={o.slug}>{o.name}</option>{/each}
+        </select><ChevronsUpDown size={14} />
+      </label>{/if}
+  </div>
+  {#each warnings as w}<p role="alert">{w}</p>{/each}
+  <section>
+    <aside>
+      <small>
+        {step === 0 ? "Workspace" : original ? "Edit reviewer" : "New reviewer"}
+      </small>
+      {#if step === 0}<h2>Your reviewers</h2>
+        <p>Manage the reviewers in this Buildkite organization.</p>
+      {:else}
+        <ol>
+          {#each steps as name, i}<li
+              class:active={step === i + 1}
+              class:done={step > i + 1}
+            >
+              <span>
+                {#if step > i + 1}<Check size={16} />{:else}{i + 1}{/if}
+              </span>{name}
+            </li>{/each}
+        </ol>
+      {/if}
+      <svg class="sky" viewBox="0 0 320 290" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1">
+            <stop stop-color="#292355" /><stop
+              offset="1"
+              stop-color="#9178ff"
+            />
+          </linearGradient>
+        </defs>
+        <path fill="url(#sky)" d="M0 0H320V290H0Z" />
+        <g fill="#fff" opacity=".65">
+          <circle cx="61" cy="94" r="2" /><circle
+            cx="253"
+            cy="26"
+            r="1.5"
+          /><path
+            d="m102 40 2 7 7 2-7 2-2 7-2-7-7-2 7-2zm163 70 2 6 6 2-6 2-2 6-2-6-6-2 6-2z"
+          />
+        </g>
+        <path
+          d="M-10 233Q20 165 62 201Q96 130 166 217Q232 149 269 183Q300 131 338 148V300H-10"
+          fill="#ad9eff"
+          opacity=".45"
+        />
+        <path
+          d="M-12 283Q27 189 101 236Q156 174 218 241Q270 183 338 202V300H-12"
+          fill="#cfc6ff"
+          opacity=".54"
+        />
+        <path
+          d="M-4 275C128 283 234 185 128 184S165 150 174 129"
+          fill="none"
+          stroke="white"
+          stroke-width="2"
+          stroke-dasharray="5 5"
+        />
+        <path
+          d="m147 158 4 14 11-15-15 1M175 196l-18-10 1 17Z"
+          fill="#ffbb86"
+        />
+        <path d="m120 67 91-39 26 66-65 44Z" fill="#fff" /><path
+          d="m120 67 75 13 16-52"
+          fill="#ffcf9f"
+        /><path d="m172 138 23-58 42 14" fill="#ff906f" /><path
+          d="m120 67 75 13-23 58"
+          fill="#e1dbff"
+        />
+      </svg>
+    </aside>
+    <form
+      onsubmit={(e) => {
+        e.preventDefault();
+        if (step === 3) run(save);
+        else step++;
+      }}
+    >
+      <fieldset disabled={busy}>
+        {#if step === 0}
+          <h1>Reviewers</h1>
+          {#each reviewers as r}<button
+              type="button"
+              class="item"
+              onclick={() => start(r)}
+            >
+              {@render kite()}<span>
+                {r.name}<em>
+                  {r.model} · {r.approve
+                    ? "Approvals enabled"
+                    : "Comments only"}
+                </em>
+              </span><Settings2 size={18} /> Edit
+            </button>{/each}
+          {#if clusters.length}<button type="button" onclick={() => start()}>
+              <Plus size={17} />New reviewer
+            </button>{/if}
+        {:else if step === 1}
+          <h1>Set up a reviewer</h1>
+          <p>Give your GitHub App a name and choose where it runs.</p>
+          <label>
+            Reviewer name<input
+              required
+              maxlength="34"
+              minlength="2"
+              pattern="[a-zA-Z0-9][a-zA-Z0-9_ \-]+"
+              title="Use letters, numbers, spaces, underscores or hyphens"
+              placeholder="e.g. Scout"
+              bind:value={settings.name}
+            />
+          </label>
+          {#if !demo}<label>
+              GitHub organization <i>Blank for personal account</i><input
+                placeholder="Organization login"
+                pattern="[a-zA-Z0-9\-]+"
+                bind:value={owner}
+              />
+            </label>{/if}
+          <label>
+            Buildkite organization<select value={org} onchange={switchOrg}>
+              {#each orgs as o}<option value={o.slug}>{o.name}</option>{/each}
+            </select>
+          </label>
+          <label>
+            Cluster<select required bind:value={settings.cluster}>
+              {#each clusters as c}<option value={c.id}>{c.name}</option>{/each}
+            </select>
+          </label>
+          {#if !clusters.length}<p role="alert">
+              No accessible clusters in this organization.
+            </p>{/if}
+        {:else if step === 2}
+          <h1>{original ? `Edit ${original.name}` : "Review rules"}</h1>
+          <p>
+            Review non-draft pull requests when opened, reopened or marked
+            ready.
+          </p>
+          <label>
+            OpenAI model<select bind:value={settings.model}>
+              {#each models as model}<option>{model}</option>{/each}
+            </select>
+          </label>
+          <label>
+            Shared policy repository <i>Optional</i><input
+              placeholder="owner/repository"
+              pattern={repository.source}
+              title="Use owner/repository"
+              bind:value={settings.policy}
+            />
+          </label>
+          <label class="toggle">
+            <input type="checkbox" bind:checked={settings.updates} />Review new
+            commits
+          </label>
+          <label class="toggle">
+            <input type="checkbox" bind:checked={settings.approve} />Approve
+            when the model finds no issues
+          </label>
+        {:else if step === 3}
+          <h1>{original ? "Confirm changes" : "Confirm setup"}</h1>
+          <p>
+            {settings.name} · {clusters.find((c) => c.id === settings.cluster)
+              ?.name}
+          </p>
+          {#each changes as k}<div class="row">
+              {rows[k]}<strong>
+                {#if original}<s>{display(original[k])}</s> →
+                {/if}{display(settings[k])}
+              </strong>
+            </div>{/each}
+          {#if !changes.length}<p>No changes to save.</p>{/if}
+          {#if original}<p>
+              Only the settings above will change. Manage repository access in
+              GitHub.
+            </p>
+          {:else}<div class="note">
+              <ShieldCheck size={19} />
+              <div>
+                <b>
+                  {demo ? "Simulated setup" : "Resources and permissions"}
+                </b><br />Two Buildkite pipelines, a signed GitHub trigger and
+                two review secrets (App key and OpenAI key). The GitHub App
+                reads contents and writes pull request reviews. {demo
+                  ? "Sample repository: northstar/store."
+                  : "Register the App and select repositories on GitHub. Keep this command running until installation."}
+              </div>
+            </div>{/if}
+          {#if !demo}{#if !original}<p>
+                GitHub owner: {owner || "Personal account"}
+              </p>{/if}
+            <p>
+              OpenAI receives diffs and guidance. Builds and requests may incur
+              charges.
+            </p>{/if}
+        {:else}
+          <h1>{original ? "Changes saved" : `${settings.name} is ready`}</h1>
+          <p>
+            {settings.name} · {settings.model} · {settings.approve
+              ? "Approvals enabled"
+              : "Comments only"}
+          </p>
+          {#if demo}
+            <div class="pr">
+              <b><GitPullRequest size={17} /> northstar/store #42</b>
+              <p>Update the free shipping threshold</p>
+              {#if result}<pre>{result.diff
+                    .split("\n")
+                    .slice(-2)
+                    .join("\n")}</pre>
+                <b>{settings.name} commented</b>
+                <p>{result.post.body}</p>
+              {:else}<button
+                  type="button"
+                  onclick={() =>
+                    run(async () => {
+                      result = await request("sample");
+                    })}
+                >
+                  <Play size={15} />Run sample PR
+                </button>{/if}
+            </div>
+          {/if}
+        {/if}
+        {#if error}<p role="alert">{error}</p>{/if}
+        {#if busy}<p role="status">Working…</p>{/if}
+        <footer>
+          {#if step === 4}<button type="button" onclick={() => run(load)}>
+              View reviewers <ArrowRight size={16} />
+            </button>
+          {:else if step > 0}
+            {#if step > 1 || reviewers.length}<button
+                class="plain"
+                type="button"
+                onclick={() => {
+                  error = "";
+                  if (step === 1 || (step === 2 && original)) step = 0;
+                  else step--;
+                }}
+              >
+                <ArrowLeft size={16} /> Back
+              </button>{/if}
+            <button
+              disabled={(step === 3 && !changes.length) || !clusters.length}
+            >
+              {step === 3
+                ? original
+                  ? "Save changes"
+                  : demo
+                    ? "Create reviewer"
+                    : "Create pipelines & register"
+                : "Continue"}<ArrowRight size={17} />
+            </button>
+          {/if}
+        </footer>
+      </fieldset>
+    </form>
+  </section>
+  <div class="caption">
+    {demo
+      ? "GitHub, Buildkite and OpenAI are simulated. Only local demo data is saved."
+      : demo === false
+        ? "Live services · Changes are saved in Buildkite."
+        : ""}
+  </div>
+</main>

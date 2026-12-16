@@ -4,3 +4,4 @@ dist/
 .env.*
 *.pem
 .amp/
+.demo.json

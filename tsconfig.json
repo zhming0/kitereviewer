@@ -2,11 +2,12 @@
   "compilerOptions": {
     "target": "ES2023",
     "module": "NodeNext",
+    "moduleResolution": "NodeNext",
     "strict": true,
     "noEmit": true,
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["cli", "web", "runtime", "shared"]
+  "include": ["cli", "web", "runtime", "shared", "test"]
 }

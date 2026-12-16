@@ -1,0 +1,207 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync, verify } from "node:crypto";
+import { parse } from "yaml";
+import { begin, discover, type Api } from "../cli/pipelines.ts";
+import { sample, diff } from "../cli/demo.ts";
+import { defaults } from "../shared/settings.ts";
+import { route, review } from "../runtime/review.ts";
+
+test("register disabled, bind secrets to review builds, rediscover and edit without clobbering YAML", async () => {
+  const pipelines = new Map<string, any>(),
+    secrets: any[] = [],
+    triggers: any[] = [];
+  const api: Api = async (path, method, data: any) => {
+    if (path.includes("/triggers")) {
+      triggers.push(data);
+      return { id: "trigger", endpoint_url: "https://example.invalid/hook" };
+    }
+    if (path.endsWith("/secrets")) {
+      secrets.push(data);
+      return {};
+    }
+    if (method === "POST") {
+      const p = { ...data, id: `pipeline-${pipelines.size}` };
+      pipelines.set(path + "/" + data.slug, p);
+      return p;
+    }
+    if (method === "PATCH") return Object.assign(pipelines.get(path), data);
+    return pipelines.get(path) ?? [...pipelines.values()].reverse();
+  };
+  const setup = await begin(
+    api,
+    "org",
+    { ...defaults, name: "Scout", cluster: "blue" },
+    "http://localhost:5555",
+  );
+  assert.equal(triggers[0].enabled, false);
+  assert.equal(
+    setup.manifest.hook_attributes.url,
+    "https://example.invalid/hook",
+  );
+  assert.equal((await discover(api, "org"))!.warnings.length, 1);
+  await setup.finish(
+    {
+      id: 19,
+      slug: "scout",
+      pem: "private material",
+      webhook_secret: "signature",
+    },
+    "provider credential",
+  );
+  assert.deepEqual(triggers[1], {
+    enabled: true,
+    verification: { strategy: "hmac", secret: "signature" },
+  });
+  const [worker, hook] = pipelines.values();
+  assert.equal(secrets.length, 2);
+  for (const secret of secrets) {
+    assert.equal(parse(secret.policy)[0].pipeline_id, worker.id);
+    assert.ok(
+      Object.values(parse(worker.configuration).steps[0].secrets).includes(
+        secret.key,
+      ),
+    );
+    assert.ok(!worker.configuration.includes(secret.value));
+  }
+  assert.equal(parse(hook.configuration).steps[0].secrets, undefined);
+  worker.configuration += "\n# maintained by the user\nnotify: []\n";
+  const original = (await discover(api, "org"))!.reviewers[0];
+  await discover(api, "org", { ...original, model: "gpt-4.1", updates: false });
+  assert.match(worker.configuration, /# maintained by the user/);
+  assert.deepEqual(parse(worker.configuration).notify, []);
+  assert.equal(parse(worker.configuration).env.KR_MODEL, "gpt-4.1");
+  assert.equal(parse(hook.configuration).env.KR_UPDATES, "false");
+  await assert.rejects(discover(api, "org", original), /Reload/);
+  worker.configuration = worker.configuration.replace(
+    'KR_VERSION: "1"',
+    'KR_VERSION: "2"',
+  );
+  assert.equal((await discover(api, "org"))!.reviewers.length, 0);
+});
+
+test("route only requested events and skip drafts", () => {
+  const push = { ...sample, action: "synchronize" };
+  assert.equal(route(push, { KR_UPDATES: "false" }).steps.length, 0);
+  assert.equal(
+    route(push, { KR_UPDATES: "true", KR_TARGET: "worker" }).steps[0].trigger,
+    "worker",
+  );
+  assert.equal(
+    route(
+      { ...sample, pull_request: { ...sample.pull_request, draft: true } },
+      {},
+    ).steps.length,
+    0,
+  );
+  assert.equal(route({ ...sample, action: "closed" }, {}).steps.length, 0);
+});
+
+const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+});
+for (const [approve, clean, change, expected] of [
+  [false, true, "", "COMMENT"],
+  [true, true, "", "APPROVE"],
+  [true, false, "", "COMMENT"],
+  [true, true, "push", null],
+  [true, true, "close", null],
+] as const)
+  test(`approval=${approve}, clean=${clean}, change=${change || "none"}`, async () => {
+    const request = route(sample, { KR_TARGET: "worker" }).steps[0].build.env;
+    let reads = 0,
+      post = null;
+    await review(
+      {
+        ...request,
+        KR_APP: "19",
+        KR_KEY: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+        KR_APPROVE: String(approve),
+        KR_POLICY: "team/standards",
+        KR_MODEL: "gpt-4.1",
+        KR_OPENAI: "fake",
+      },
+      async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        const headers = new Headers(init?.headers);
+        if (path === "/app/installations/1/access_tokens") {
+          const [header, payload, signature] = headers
+            .get("Authorization")!
+            .slice(7)
+            .split(".");
+          assert.ok(
+            verify(
+              "RSA-SHA256",
+              Buffer.from(`${header}.${payload}`),
+              publicKey,
+              Buffer.from(signature, "base64url"),
+            ),
+          );
+          return Response.json({ token: "installation" });
+        }
+        if (path === "/v1/chat/completions") {
+          const { model, messages } = JSON.parse(String(init?.body));
+          assert.equal(model, "gpt-4.1");
+          for (const name of [
+            "policy.md",
+            "skills/money/SKILL.md",
+            "AGENTS.md",
+            ".agents/skills/money/SKILL.md",
+          ])
+            assert.ok(messages[0].content.includes("trusted " + name));
+          assert.equal(messages[1].content, diff);
+          assert.ok(!messages[0].content.includes(diff));
+          return Response.json({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({ clean, body: "feedback" }),
+                },
+              },
+            ],
+          });
+        }
+        assert.equal(headers.get("Authorization"), "Bearer installation");
+        if (path.includes("/contents/")) {
+          assert.equal(new URL(String(url)).search, "");
+          const name = path.split("/contents/")[1];
+          return Response.json(
+            name.endsWith("skills")
+              ? [{ type: "dir", name: "money" }]
+              : {
+                  encoding: "base64",
+                  content: Buffer.from("trusted " + name).toString("base64"),
+                },
+          );
+        }
+        if (path === "/repos/northstar/store/pulls/42/reviews") {
+          assert.equal(init?.method, "POST");
+          post = JSON.parse(String(init.body));
+          return Response.json({});
+        }
+        assert.equal(path, "/repos/northstar/store/pulls/42");
+        if (headers.get("Accept")?.endsWith(".diff")) return new Response(diff);
+        reads++;
+        return Response.json({
+          state: reads === 2 && change === "close" ? "closed" : "open",
+          head: {
+            sha:
+              reads === 2 && change === "push"
+                ? "b".repeat(40)
+                : sample.pull_request.head.sha,
+          },
+        });
+      },
+    );
+    assert.equal(reads, 2);
+    assert.deepEqual(
+      post,
+      expected
+        ? {
+            event: expected,
+            body: "feedback",
+            commit_id: sample.pull_request.head.sha,
+          }
+        : null,
+    );
+  });
