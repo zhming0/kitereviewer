@@ -11,7 +11,7 @@ const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log(`KiteReviewer | GitHub pull request reviews on Buildkite
  npm run demo                 Simulate all services locally (default)
- npm start -- --live          Use KITEREVIEWER_BUILDKITE_TOKEN and, for creation, KITEREVIEWER_OPENAI_KEY
+ npm start -- --live          Use KITEREVIEWER_BUILDKITE_TOKEN and Buildkite Model Providers
  Add --no-open to print the URL without opening a browser.`);
   process.exit();
 }
@@ -64,16 +64,14 @@ async function action(path: string, { org, settings }: any) {
   }
   if (path === "/sample" && demo) return simulate(api, org, settings.id);
   if (path === "/create") {
-    if (!demo && !process.env.KITEREVIEWER_OPENAI_KEY)
-      throw Error(
-        "Restart with KITEREVIEWER_OPENAI_KEY before creating a reviewer.",
-      );
     const setup = await begin(api, org, settings, origin);
     if (demo) {
-      await setup.finish(
-        { id: 1, slug: "demo", pem: "simulated", webhook_secret: "simulated" },
-        "simulated",
-      );
+      await setup.finish({
+        id: 1,
+        slug: "demo",
+        pem: "simulated",
+        webhook_secret: "simulated",
+      });
       return { id: setup.id };
     }
     const state = randomUUID();
@@ -106,10 +104,7 @@ const server = createServer(async (req, res) => {
         { method: "POST", headers: { Accept: "application/vnd.github+json" } },
       );
       if (!result.ok) throw Error();
-      const install = await setup.finish(
-        await result.json(),
-        process.env.KITEREVIEWER_OPENAI_KEY!,
-      );
+      const install = await setup.finish(await result.json());
       res.writeHead(303, { Location: install }).end();
     } catch {
       res
@@ -159,12 +154,11 @@ const server = createServer(async (req, res) => {
     const message = String(error);
     res.writeHead(400).end(
       JSON.stringify({
-        error:
-          /^Error: (Buildkite |Restart |Reviewer |Settings |Check |Select )/.test(
-            message,
-          )
-            ? message.slice(7)
-            : "Could not complete this operation. Check connectivity and inspect any partial setup before retrying.",
+        error: /^Error: (Buildkite |Reviewer |Settings |Check |Select )/.test(
+          message,
+        )
+          ? message.slice(7)
+          : "Could not complete this operation. Check connectivity and inspect any partial setup before retrying.",
       }),
     );
   }

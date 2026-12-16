@@ -296,7 +296,7 @@
             ready.
           </p>
           <label>
-            OpenAI model<select bind:value={settings.model}>
+            OpenAI model via Buildkite<select bind:value={settings.model}>
               {#each models as model}<option>{model}</option>{/each}
             </select>
           </label>
@@ -339,7 +339,7 @@
                 <b>
                   {demo ? "Simulated setup" : "Resources and permissions"}
                 </b><br />Two Buildkite pipelines, a signed GitHub trigger and
-                two review secrets (App key and OpenAI key). The GitHub App
+                one secret for the GitHub App private key. The GitHub App
                 reads contents and writes pull request reviews. {demo
                   ? "Sample repository: northstar/store."
                   : "Register the App and select repositories on GitHub. Keep this command running until installation."}
@@ -349,7 +349,7 @@
                 GitHub owner: {owner || "Personal account"}
               </p>{/if}
             <p>
-              OpenAI receives diffs and guidance. Builds and requests may incur
+              Enable OpenAI in Buildkite Model Providers. OpenAI receives diffs and guidance. Builds and requests may incur
               charges.
             </p>{/if}
         {:else}

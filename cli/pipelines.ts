@@ -33,7 +33,7 @@ export function buildkite(token: string): Api {
     }
   };
 }
-const image = "kitereviewer:0.1.0";
+const image = "kitereviewer:0.2.0";
 const roles = ["review", "webhook"] as const;
 type Role = (typeof roles)[number];
 type Pipeline = {
@@ -57,12 +57,11 @@ function pipeline(s: Settings, id: string, role: Role, app = "pending") {
     ...(review ? { KR_APP: app } : { KR_TARGET: `kr-${id}-review` }),
   };
   const command = review
-    ? `docker run --rm -e KR_APP -e KR_KEY -e KR_OPENAI -e KR_MODEL -e KR_POLICY -e KR_APPROVE -e KR_REQUEST ${image} review`
+    ? `docker run --rm -e KR_APP -e KR_KEY -e BUILDKITE_AGENT_ENDPOINT -e BUILDKITE_AGENT_ACCESS_TOKEN -e KR_MODEL -e KR_POLICY -e KR_APPROVE -e KR_REQUEST ${image} review`
     : `set -eo pipefail\nbuildkite-agent meta-data get buildkite:webhook | docker run --rm -i -e KR_TARGET -e KR_UPDATES ${image} webhook | buildkite-agent pipeline upload --no-interpolation`;
   const secrets = review
     ? {
         KR_KEY: `KR_${id.toUpperCase()}_KEY`,
-        KR_OPENAI: `KR_${id.toUpperCase()}_OPENAI`,
       }
     : undefined;
   return {
@@ -124,11 +123,13 @@ export async function begin(
       default_permissions: { contents: "read", pull_requests: "write" },
       default_events: ["pull_request"],
     },
-    async finish(
-      app: { id: number; slug: string; pem: string; webhook_secret: string },
-      key: string,
-    ) {
-      if (!app.pem || !app.webhook_secret || !app.id || !app.slug || !key)
+    async finish(app: {
+      id: number;
+      slug: string;
+      pem: string;
+      webhook_secret: string;
+    }) {
+      if (!app.pem || !app.webhook_secret || !app.id || !app.slug)
         throw Error("Missing registration credentials. Trigger left disabled.");
       const policy = stringify([
         {
@@ -137,15 +138,11 @@ export async function begin(
           build_source: "trigger_job",
         },
       ]);
-      for (const [suffix, value] of Object.entries({
-        KEY: app.pem,
-        OPENAI: key,
-      }))
-        await api(`/${org}/clusters/${s.cluster}/secrets`, "POST", {
-          key: `KR_${id.toUpperCase()}_${suffix}`,
-          value,
-          policy,
-        });
+      await api(`/${org}/clusters/${s.cluster}/secrets`, "POST", {
+        key: `KR_${id.toUpperCase()}_KEY`,
+        value: app.pem,
+        policy,
+      });
       await api(`${root}/${review.slug}`, "PATCH", {
         configuration: pipeline(s, id, "review", String(app.id)).configuration,
       });

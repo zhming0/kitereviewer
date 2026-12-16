@@ -55,7 +55,8 @@ export async function simulate(api: Api, org: string, id: string) {
       ...job.build.env,
       ...parse(worker.configuration).env,
       KR_KEY: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
-      KR_OPENAI: "demo",
+      BUILDKITE_AGENT_ENDPOINT: "https://agent.example.invalid/v3",
+      BUILDKITE_AGENT_ACCESS_TOKEN: "demo-job",
     },
     async (url, options) => {
       const path = new URL(String(url)).pathname;
@@ -72,16 +73,21 @@ export async function simulate(api: Api, org: string, id: string) {
         });
       if (path.includes("/contents/"))
         return new Response(null, { status: 404 });
-      if (path.endsWith("/completions"))
+      if (path === "/v3/ai/openai/v1/responses")
         return Response.json({
-          choices: [
+          status: "completed",
+          output: [
             {
-              message: {
-                content: JSON.stringify({
-                  clean: false,
-                  body: "cart.ts:3 · A $50 cart now pays $5 shipping. Keep >= so orders at the free shipping threshold still qualify.",
-                }),
-              },
+              type: "message",
+              content: [
+                {
+                  type: "output_text",
+                  text: JSON.stringify({
+                    clean: false,
+                    body: "cart.ts:3 · A $50 cart now pays $5 shipping. Keep >= so orders at the free shipping threshold still qualify.",
+                  }),
+                },
+              ],
             },
           ],
         });

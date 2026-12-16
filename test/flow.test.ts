@@ -40,30 +40,27 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
     "https://example.invalid/hook",
   );
   assert.equal((await discover(api, "org"))!.warnings.length, 1);
-  await setup.finish(
-    {
-      id: 19,
-      slug: "scout",
-      pem: "private material",
-      webhook_secret: "signature",
-    },
-    "provider credential",
-  );
+  await setup.finish({
+    id: 19,
+    slug: "scout",
+    pem: "private material",
+    webhook_secret: "signature",
+  });
   assert.deepEqual(triggers[1], {
     enabled: true,
     verification: { strategy: "hmac", secret: "signature" },
   });
   const [worker, hook] = pipelines.values();
-  assert.equal(secrets.length, 2);
-  for (const secret of secrets) {
-    assert.equal(parse(secret.policy)[0].pipeline_id, worker.id);
-    assert.ok(
-      Object.values(parse(worker.configuration).steps[0].secrets).includes(
-        secret.key,
-      ),
-    );
-    assert.ok(!worker.configuration.includes(secret.value));
-  }
+  assert.equal(secrets.length, 1);
+  const [secret] = secrets;
+  assert.equal(secret.value, "private material");
+  assert.equal(parse(secret.policy)[0].pipeline_id, worker.id);
+  const step = parse(worker.configuration).steps[0];
+  assert.deepEqual(step.secrets, { KR_KEY: secret.key });
+  assert.ok(!worker.configuration.includes(secret.value));
+  assert.match(step.command, /-e BUILDKITE_AGENT_ENDPOINT /);
+  assert.match(step.command, /-e BUILDKITE_AGENT_ACCESS_TOKEN /);
+  assert.doesNotMatch(hook.configuration, /BUILDKITE_AGENT_ACCESS_TOKEN/);
   assert.equal(parse(hook.configuration).steps[0].secrets, undefined);
   worker.configuration += "\n# maintained by the user\nnotify: []\n";
   const original = (await discover(api, "org"))!.reviewers[0];
@@ -106,12 +103,13 @@ for (const [approve, clean, change, expected] of [
   [true, false, "", "COMMENT"],
   [true, true, "push", null],
   [true, true, "close", null],
+  [true, true, "incomplete", null],
 ] as const)
   test(`approval=${approve}, clean=${clean}, change=${change || "none"}`, async () => {
     const request = route(sample, { KR_TARGET: "worker" }).steps[0].build.env;
     let reads = 0,
       post = null;
-    await review(
+    const result = review(
       {
         ...request,
         KR_APP: "19",
@@ -119,7 +117,8 @@ for (const [approve, clean, change, expected] of [
         KR_APPROVE: String(approve),
         KR_POLICY: "team/standards",
         KR_MODEL: "gpt-4.1",
-        KR_OPENAI: "fake",
+        BUILDKITE_AGENT_ENDPOINT: "https://agent.example.org/v3/",
+        BUILDKITE_AGENT_ACCESS_TOKEN: "job-token",
       },
       async (url, init) => {
         const path = new URL(String(url)).pathname;
@@ -139,8 +138,12 @@ for (const [approve, clean, change, expected] of [
           );
           return Response.json({ token: "installation" });
         }
-        if (path === "/v1/chat/completions") {
-          const { model, messages } = JSON.parse(String(init?.body));
+        if (url === "https://agent.example.org/v3/ai/openai/v1/responses") {
+          assert.equal(headers.get("Authorization"), "Bearer job-token");
+          assert.equal(init?.method, "POST");
+          const { model, input, text, store } = JSON.parse(String(init.body));
+          assert.equal(text.format.type, "json_object");
+          assert.equal(store, false);
           assert.equal(model, "gpt-4.1");
           for (const name of [
             "policy.md",
@@ -148,15 +151,21 @@ for (const [approve, clean, change, expected] of [
             "AGENTS.md",
             ".agents/skills/money/SKILL.md",
           ])
-            assert.ok(messages[0].content.includes("trusted " + name));
-          assert.equal(messages[1].content, diff);
-          assert.ok(!messages[0].content.includes(diff));
+            assert.ok(input[0].content.includes("trusted " + name));
+          assert.equal(input[1].content, diff);
+          assert.ok(!input[0].content.includes(diff));
           return Response.json({
-            choices: [
+            status: change === "incomplete" ? "incomplete" : "completed",
+            output: [
+              { type: "reasoning" },
               {
-                message: {
-                  content: JSON.stringify({ clean, body: "feedback" }),
-                },
+                type: "message",
+                content: [
+                  {
+                    type: "output_text",
+                    text: JSON.stringify({ clean, body: "feedback" }),
+                  },
+                ],
               },
             ],
           });
@@ -193,6 +202,12 @@ for (const [approve, clean, change, expected] of [
         });
       },
     );
+    if (change === "incomplete") {
+      await assert.rejects(result, /No completed model review/);
+      assert.equal(post, null);
+      return;
+    }
+    await result;
     assert.equal(reads, 2);
     assert.deepEqual(
       post,
