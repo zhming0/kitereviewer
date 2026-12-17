@@ -223,6 +223,8 @@ for (const [approve, clean, change, expected] of [
   [true, true, "push", null],
   [true, true, "close", null],
   [true, true, "incomplete", null],
+  [true, false, "blank once", "COMMENT"],
+  [true, true, "always blank", null],
   [true, true, "claude", "APPROVE"],
   [true, true, "claude-truncated", null],
   [true, true, "fork", null],
@@ -236,6 +238,7 @@ for (const [approve, clean, change, expected] of [
   test(`approval=${approve}, clean=${clean}, change=${change || "none"}`, async () => {
     const request = route(sample, { KR_TARGET: "worker" }).steps[0].build.env;
     let reads = 0,
+      attempts = 0,
       post = null;
     const result = review(
       {
@@ -302,6 +305,10 @@ for (const [approve, clean, change, expected] of [
             assert.ok(input[0].content.includes("trusted " + name));
           assert.equal(input[1].content, diff);
           assert.ok(!input[0].content.includes(diff));
+          attempts++;
+          const blank =
+            change === "always blank" ||
+            (change === "blank once" && attempts === 1);
           return Response.json({
             status: change === "incomplete" ? "incomplete" : "completed",
             output: [
@@ -311,7 +318,11 @@ for (const [approve, clean, change, expected] of [
                 content: [
                   {
                     type: "output_text",
-                    text: JSON.stringify({ clean, body: "feedback" }),
+                    text: JSON.stringify(
+                      blank
+                        ? { clean: true, body: " " }
+                        : { clean, body: "feedback" },
+                    ),
                   },
                 ],
               },
@@ -368,6 +379,12 @@ for (const [approve, clean, change, expected] of [
     );
     if (change === "forbidden") {
       await assert.rejects(result, /GitHub request failed: 403/);
+      assert.equal(post, null);
+      return;
+    }
+    if (change === "always blank") {
+      await assert.rejects(result, /empty/i);
+      assert.equal(attempts, 2);
       assert.equal(post, null);
       return;
     }

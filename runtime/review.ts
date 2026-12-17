@@ -292,15 +292,22 @@ export async function review(
     const content = history
       ? `Previous reviews:\n${history}\n\nCurrent diff:\n${diff}`
       : diff;
-    const { body, clean } = await assess(
-      env,
-      send,
-      endpoint,
-      `${builtInPolicy}\n${shared}\n${project}`,
-      content,
-      signal,
-    );
-    if (!body.trim() && !previous.length) throw Error("Invalid model response");
+    const system = `${builtInPolicy}\n${shared}\n${project}`;
+    let assessment = await assess(env, send, endpoint, system, content, signal);
+    if (!previous.length && !assessment.body.trim()) {
+      console.warn("Empty first review. Retrying the model once.");
+      assessment = await assess(
+        env,
+        send,
+        endpoint,
+        `${system}\nThis is the first review. Include a non-empty body. If you found no issues, say so.`,
+        content,
+        signal,
+      );
+      if (!assessment.body.trim())
+        throw Error("Empty first review after retry");
+    }
+    const { body, clean } = assessment;
     const latest = await current();
     if (!latest) return "Skipped outdated pull request";
     if (!everyone && !latest.trusted) return "Skipped untrusted pull request";
