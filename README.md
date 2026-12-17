@@ -4,14 +4,21 @@ Create and edit GitHub pull request reviewers from a local browser wizard. After
 
 ## Try it without accounts
 
-Download `kitereviewer-<os>-<arch>` from [GitHub Releases](https://github.com/zhming0/kitereviewer/releases/latest). Choose `darwin` for macOS or `linux` for Linux with glibc, then `arm64` for Apple silicon or ARM64, or `x64` for Intel or AMD. Rename the file to `kitereviewer` and run it in a writable directory:
+Download the standalone wizard for your machine. It includes the browser interface and runs without npm, Node.js, Bun or a source checkout.
+
+| Platform | ARM64 | x64 |
+| --- | --- | --- |
+| macOS | [Apple silicon](https://github.com/zhming0/kitereviewer/releases/latest/download/kitereviewer-darwin-arm64) | [Intel](https://github.com/zhming0/kitereviewer/releases/latest/download/kitereviewer-darwin-x64) |
+| Linux (glibc) | [ARM64](https://github.com/zhming0/kitereviewer/releases/latest/download/kitereviewer-linux-arm64) | [Intel or AMD](https://github.com/zhming0/kitereviewer/releases/latest/download/kitereviewer-linux-x64) |
+
+Rename the downloaded file to `kitereviewer` and run it in a writable directory:
 
 ```sh
 chmod +x kitereviewer
 ./kitereviewer --demo
 ```
 
-The private release page requires repository read access. Once you have the binary, you don't need that access, a checkout, npm, Node.js or Bun. The macOS builds are not notarized and Gatekeeper may block them.
+The macOS builds are not notarized and Gatekeeper may block them. See [GitHub Releases](https://github.com/zhming0/kitereviewer/releases) for version-specific downloads.
 
 Name your reviewer, accept the defaults, confirm and click **Run sample PR**. Stop with Ctrl+C. Run `./kitereviewer` again, click **Edit**, change the model, check the before/after preview and save. Run the sample again to see the shipping threshold comment. Add `--no-open` to use the printed URL instead of launching a browser.
 

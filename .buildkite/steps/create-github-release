@@ -16,6 +16,21 @@ github() {
   curl --fail-with-body --silent --show-error -H "Authorization: Bearer $GITHUB_TOKEN" "$@"
 }
 
+download="https://github.com/$repo/releases/download/$version"
+notes=$(jq -Rs . <<EOF
+## Standalone wizard
+
+Download KiteReviewer without installing npm, Node.js or Bun:
+
+- macOS: [Apple silicon]($download/kitereviewer-darwin-arm64) · [Intel]($download/kitereviewer-darwin-x64)
+- Linux (glibc): [ARM64]($download/kitereviewer-linux-arm64) · [x64]($download/kitereviewer-linux-x64)
+
+Rename the download to \`kitereviewer\`, then run \`chmod +x kitereviewer\` and \`./kitereviewer --demo\` in a writable directory. The macOS builds are not notarized.
+
+Runtime image: \`ghcr.io/$repo:$version\`
+EOF
+)
+
 # Keep the release hidden until every platform is downloadable.
 id=$(github \
   -H 'Content-Type: application/json' \
@@ -23,7 +38,7 @@ id=$(github \
 {
   "tag_name": "$version",
   "name": "$version",
-  "body": "Runtime image: ghcr.io/$repo:$version\\n\\nDownload the wizard for Linux or macOS (darwin), rename it to kitereviewer, then run chmod +x kitereviewer and ./kitereviewer --demo.",
+  "body": $notes,
   "target_commitish": "$commit",
   "draft": true,
   "generate_release_notes": true
