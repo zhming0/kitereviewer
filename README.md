@@ -14,13 +14,15 @@ Once installed, GitHub sends pull requests directly to Buildkite for review. You
 - A trusted Buildkite cluster with a Linux queue supporting step `image`, `checkout.skip` and Buildkite Secrets, such as Buildkite hosted Linux. Enter an existing queue key for both jobs or leave it blank for the cluster default. When upgrading from `2026.12.17-1095336` or earlier, check the queue first: Docker alone on a self-hosted agent is no longer enough. Rolling back restores `docker run`.
 - A Buildkite account with permission to manage pipelines, triggers and secrets, and an organization with OpenAI or Anthropic enabled in Buildkite Model Providers.
 
-## Live setup is experimental
-
-Live setup creates resources, can incur charges and will post reviews. Test in a consenting sandbox first. The public [pipeline triggers API](https://buildkite.com/docs/apis/rest-api/pipeline-triggers) is in preview. Live registration, delivery, secret access and submission still need validation.
+### Model access
 
 Ask an organization admin to enable [OpenAI](https://buildkite.com/docs/apis/model-providers/openai) or [Anthropic](https://buildkite.com/docs/apis/model-providers/anthropic) in Buildkite Model Providers. Review jobs use the Buildkite job token. Scoped agent tokens need `ai_proxy`. KiteReviewer never needs a provider API key.
 
 Choose a model your organization can use. The wizard bundles the pi-ai catalog at build time and cannot check your organization's access. Choose **Enter a model ID** for an unlisted model. Claude IDs start with `claude-`. Upgrade reviewers running `2026.12.17-1053933` or earlier before choosing Anthropic. Switch back to OpenAI before rolling back to those versions.
+
+## Set up your first reviewer
+
+Start with a test repository. The bot posts reviews on GitHub, and Buildkite jobs and model usage can incur charges. The wizard uses Buildkite’s [pipeline triggers API](https://buildkite.com/docs/apis/rest-api/pipeline-triggers), which is in preview.
 
 1. Choose **Connect with Buildkite** and authorize your organization. The wizard requests `read_organizations`, `read_clusters`, `read_pipelines`, `write_pipelines` and `write_secrets`. It keeps the access token in memory. Sign in again after reloading or when the token expires. You can revoke access in [Connected Apps](https://buildkite.com/user/connected-apps).
 2. Choose a unique App name, GitHub owner, Buildkite organization, cluster and model. Expand the policy preview in **Review rules** or **Confirm** to see the exact instructions, what the model receives and what Buildkite stores. **Create pipelines** creates two tagged pipelines and a disabled trigger. The wizard pins the public GHCR image from the same release as the site. The pipelines use a placeholder Git URL because the API requires a repository. They skip checkout and never execute the proposed code.
