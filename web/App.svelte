@@ -849,14 +849,23 @@
         {:else if install}
           <h1>Install {settings.name}</h1>
           <p>Choose which repositories the app may review on GitHub.</p>
-          <p>
-            After installation, comment <b>
-              @{new URL(install).pathname.split("/")[2]} review
-            </b> on an eligible PR to request another review.
-          </p>
           <a href={install} target="_blank" rel="noreferrer">
             Install GitHub App ↗
           </a>
+          <h3>Request your first review</h3>
+          <p>
+            GitHub doesn’t list the app in the reviewer picker. After installation,
+            anyone with write access can post this comment on an eligible,
+            non-draft pull request:
+          </p>
+          <code>@{new URL(install).pathname.split("/")[2]} review</code>
+          <p>Type the full comment even if GitHub doesn’t suggest the app.</p>
+          {#if settings.requested}
+            <p>
+              You can also select <b>{settings.requested}</b> in the reviewer
+              picker. GitHub will notify them too.
+            </p>
+          {/if}
         {:else}
           <h1>{original ? "Changes saved" : `${settings.name} is ready`}</h1>
           <p>

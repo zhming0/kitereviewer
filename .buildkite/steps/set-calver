@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-# Prefix the time with 1 so the numeric suffix never starts with zero.
-version=$(date -u +'%Y.%-m.%-d-1%H%M%S')
-echo "Version: $version"
-buildkite-agent meta-data set release-version "$version"

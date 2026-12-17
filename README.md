@@ -63,7 +63,9 @@ Choose **How to remove** on the reviewer. Keep the instructions open while you u
 
 From a checkout with Node.js 22.19 or newer, run `npm ci` and `npm start` for development. Live OAuth requires a public client with the exact HTTPS redirect URL `https://mingplusplus.com/kitereviewer/`. Only host trusted sites on this origin because browser access permissions cover all paths.
 
-Buildkite checks types, runs tests, builds the static site in `dist/` and smoke-tests the container. On `main`, unblock **Release** to publish the Linux amd64 and arm64 runtime to `ghcr.io/zhming0/kitereviewer`, push the tested site to `gh-pages` and create a GitHub release. The release jobs need a `GITHUB_TOKEN` cluster secret with package write and repository contents write access. Set Pages to deploy from the root of `gh-pages`. The branch contains generated files only. Installed reviewers never follow `latest` automatically.
+After type checks, tests, the site build and the container smoke test pass, pushes to `main` automatically publish the Linux amd64 and arm64 runtime to `ghcr.io/zhming0/kitereviewer`, push the tested site to `gh-pages` and create a GitHub release. Releases run one at a time. A build skips publishing if `main` has moved on before its release starts. Installed reviewers stay pinned until you upgrade them.
+
+The release job needs a `GITHUB_TOKEN` cluster secret with package write and repository contents write access. Set Pages to deploy from the root of `gh-pages`. The branch contains generated files only.
 
 ## Guidance and checks
 

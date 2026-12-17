@@ -17,10 +17,12 @@ steps:
   - label: ":docker: Runtime smoke test"
     command: .buildkite/steps/smoke-test
 
-  - block: ":rocket: Release"
-    if: build.branch == "main"
-    prompt: "Publish the runtime image, GitHub Pages wizard and GitHub release?"
+  - wait
 
-  - label: ":pipeline: Upload release pipeline"
-    if: build.branch == "main"
-    command: buildkite-agent pipeline upload .buildkite/pipeline.release.yml
+  - label: ":rocket: Publish image, wizard and GitHub release"
+    if: build.branch == "main" && build.source == "webhook" && build.pull_request.id == null && build.tag == null
+    concurrency: 1
+    concurrency_group: kitereviewer/release
+    secrets:
+      - GITHUB_TOKEN
+    command: .buildkite/steps/release

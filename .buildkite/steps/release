@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-version=$(buildkite-agent meta-data get release-version)
-commit=$(buildkite-agent meta-data get release-commit)
 repo=zhming0/kitereviewer
+commit=$(git rev-parse HEAD)
+main=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+if [[ "$commit" != "$main" ]]; then
+  echo "Skipping release: main has advanced to $main."
+  exit 0
+fi
+
+# Prefix the time with 1 so the numeric suffix never starts with zero.
+version=$(date -u +'%Y.%-m.%-d-1%H%M%S')
+echo "Version: $version"
 
 site=$(mktemp -d)
 trap 'rm -rf "$site"' EXIT
@@ -14,6 +22,13 @@ test -d "$site/dist/assets"
 grep -q RELEASE_VERSION "$site/dist/index.html"
 sed -i "s/RELEASE_VERSION/$version/" "$site/dist/index.html"
 touch "$site/dist/.nojekyll"
+
+image=ghcr.io/$repo
+printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u zhming0 --password-stdin
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --annotation "index:org.opencontainers.image.source=https://github.com/$repo" \
+  --label "org.opencontainers.image.revision=$commit" \
+  --tag "$image:$version" --tag "$image:latest" --push .
 
 pages() {
   git -C "$site/dist" -c credential.helper= \
