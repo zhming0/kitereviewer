@@ -1,7 +1,7 @@
 import { sign } from "node:crypto";
 import { builtInPolicy } from "../shared/policy.ts";
 import { repository } from "../shared/settings.ts";
-import { assess } from "./agent.ts";
+import { assess, ModelError } from "./agent.ts";
 
 const checkName = "KiteReviewer review";
 type Request = {
@@ -243,7 +243,11 @@ export async function review(
     outcome = await submit(pr.trusted, pr.base);
   } catch (error) {
     if (signal?.aborted) await finish("cancelled", "Review cancelled");
-    else await finish("failure", "Review failed");
+    else
+      await finish(
+        "failure",
+        error instanceof ModelError ? error.message : "Review failed",
+      );
     throw error;
   }
   await finish(

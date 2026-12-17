@@ -75,4 +75,8 @@ The reviewer looks for concrete regressions by default. Optionally point it at `
 
 Pi CLI reads the Git diff in sections and can search the checkout, including unchanged files. The selected provider receives the code Pi reads. Choose a model that supports tool calls. Each review can make multiple model requests. Checkout and analysis share a 15-minute deadline. Empty diffs, timeouts and invalid verdicts fail without posting.
 
+On a temporary HTTP 429, Pi retries the affected turn up to three times, respecting the provider’s retry or token reset headers. A monthly spend limit stops the review immediately. Check the GitHub Check for the reason and the Buildkite log for retry timing.
+
+If an individual file’s patch exceeds one Pi read (2,000 lines or 50 KiB), the overview links to its range in the full diff. Pi can inspect generated changes selectively without paging through them before seeing the rest of the PR. These reviews can post comments but cannot approve.
+
 Run `npm run check` for Svelte and TypeScript and `npm test` for simulated provisioning, edits and review behavior. See [design](docs/design.md) for the architecture.

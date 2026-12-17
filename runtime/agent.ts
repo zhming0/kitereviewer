@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -8,6 +9,9 @@ import { promisify } from "node:util";
 import { modelId, provider } from "../shared/settings.ts";
 
 const exec = promisify(execFile);
+
+// Only these sanitized messages may appear on the GitHub Check.
+export class ModelError extends Error {}
 
 type Evidence = {
   repo: string;
@@ -62,7 +66,7 @@ async function checkout(
   if ((await run("rev-parse", "FETCH_HEAD")).stdout.trim() !== head)
     throw Error("PR head moved before checkout");
   await run("checkout", "--detach", "--no-recurse-submodules", head);
-  const diff = join(dir, "change.diff");
+  const diff = join(dir, "full.diff");
   await run(
     "diff",
     "--no-ext-diff",
@@ -73,7 +77,44 @@ async function checkout(
     `${base}...${head}`,
     "--",
   );
-  if (!(await stat(diff)).size) throw Error("Empty diff");
+  return prepareOverview(dir, diff);
+}
+
+async function prepareOverview(dir: string, diff: string) {
+  let largeFiles = 0;
+  async function* patches() {
+    let lineNumber = 0,
+      start = 1,
+      bytes = 0;
+    let header = "",
+      patch = "";
+    function section() {
+      // One Pi read stops at 2,000 lines or 50 KiB. Don't spend subsequent
+      // turns paging through one file before the model sees the others.
+      if (lineNumber - start + 1 <= 2000 && bytes <= 50 * 1024) return patch;
+      largeFiles++;
+      return `${header}\nLarge patch: full.diff lines ${start}-${lineNumber}\n`;
+    }
+    for await (const line of createInterface({
+      input: createReadStream(diff),
+      crlfDelay: Infinity,
+    })) {
+      if (line.startsWith("diff --git ")) {
+        if (header) yield section();
+        header = line;
+        start = lineNumber + 1;
+        bytes = 0;
+        patch = "";
+      }
+      lineNumber++;
+      bytes += Buffer.byteLength(line) + 1;
+      if (bytes <= 50 * 1024) patch += line + "\n";
+    }
+    if (!header) throw Error("Empty diff");
+    yield section();
+  }
+  await writeFile(join(dir, "change.diff"), patches());
+  return largeFiles;
 }
 
 export async function assess(
@@ -98,7 +139,7 @@ export async function assess(
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const dir = await mkdtemp(join(tmpdir(), "kitereviewer-"));
   try {
-    await checkout(dir, evidence, deadline);
+    const largeFiles = await checkout(dir, evidence, deadline);
     await writeFile(
       join(dir, "models.json"),
       JSON.stringify({ providers: { buildkite: config } }),
@@ -106,6 +147,9 @@ export async function assess(
     await writeFile(join(dir, "policy.md"), evidence.system);
     const prompt =
       `Review ${evidence.repo}#${evidence.number}. Use read on change.diff, continuing from the next offset when truncated. Inspect surrounding code in source/.` +
+      (largeFiles
+        ? " Large patches have line references into full.diff. Review handwritten changes there. For generated files, check relevant entries against their inputs with targeted searches instead of paging through the entire output. State which files you reviewed selectively."
+        : "") +
       (evidence.history
         ? `\nPrevious reviews:\n${evidence.history}`
         : " This is the first review. Include a non-empty body.");
@@ -120,7 +164,14 @@ export async function assess(
       );
       if (!result.body.trim()) throw Error("Empty first review after retry");
     }
+    if (largeFiles) result.clean = false;
     return result;
+  } catch (error) {
+    if (timeout.aborted)
+      throw new ModelError(
+        "Review timed out after 15 minutes. Check the build log for rate limits or split the change.",
+      );
+    throw error;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -145,6 +196,8 @@ async function runPi(
       "--no-context-files",
       "--no-skills",
       "--no-extensions",
+      "--extension",
+      join(import.meta.dirname, "rate-limit.ts"),
       "--no-mcp",
       "--tools",
       "read,grep,find,ls",
@@ -166,12 +219,18 @@ async function runPi(
       },
     },
   );
+  let failure: string | undefined;
+  const name = provider(env.KR_MODEL!);
   const [[code], finalText] = await Promise.all([
     once(child, "close"),
     readEvents(),
   ]);
   signal.throwIfAborted();
-  if (code !== 0 || !finalText) throw Error("No completed model review");
+  if (failure) throw new ModelError(failure);
+  if (code !== 0 || !finalText)
+    throw new ModelError(
+      `No completed model review from ${name} (Pi exit ${code})`,
+    );
   const { body, clean } = JSON.parse(finalText);
   if (typeof body !== "string" || typeof clean !== "boolean")
     throw Error("Invalid model response");
@@ -185,6 +244,11 @@ async function runPi(
     for await (const line of createInterface({ input: child.stdout })) {
       if (!line.startsWith("{")) continue;
       const event = JSON.parse(line);
+      if (event.type === "auto_retry_start") {
+        console.warn(
+          `Pi retry ${event.attempt}/${event.maxAttempts} in ${event.delayMs / 1000}s or after the rate limit resets, whichever is later.`,
+        );
+      }
       if (
         event.type === "tool_execution_start" &&
         event.toolName === "read" &&
@@ -200,8 +264,30 @@ async function runPi(
         sawDiff = true;
       if (event.type !== "message_end" || event.message.role !== "assistant")
         continue;
-      const { stopReason, usage, content } = event.message;
+      const { stopReason, usage, content, errorMessage = "" } = event.message;
       console.log(`Pi: ${stopReason}, ${usage.totalTokens} tokens`);
+      failure = undefined;
+      if (stopReason === "error") {
+        const status = errorMessage.match(/\b[45]\d\d\b/)?.[0];
+        if (status === "429" && /spend limit/i.test(errorMessage)) {
+          failure = `${name} monthly spend limit exceeded (HTTP 429). Check your Buildkite spending limit before rerunning.`;
+          child.kill();
+          break;
+        }
+        if (status === "429") {
+          const kind = /tokens rate limit/i.test(errorMessage)
+            ? "token rate"
+            : "rate";
+          failure = `${name} ${kind} limit exceeded (HTTP 429). Check Model Providers quotas or reduce concurrent jobs.`;
+        } else if (status === "401" || status === "403") {
+          failure = `${name} access denied (HTTP ${status}). Check Model Providers and the agent's ai_proxy permission.`;
+        } else {
+          failure = `No completed model review: ${name} request failed${status ? ` (HTTP ${status})` : ""}. Check the model ID and provider availability.`;
+        }
+        console.warn(failure);
+      } else if (stopReason === "length") {
+        failure = `No completed model review: ${name} reached its output token limit.`;
+      }
       finalText =
         stopReason === "stop"
           ? content

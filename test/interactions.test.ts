@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { ModelError } from "../runtime/agent.ts";
 import { route, review } from "../runtime/review.ts";
 
 const sha = "a".repeat(40);
@@ -162,6 +163,8 @@ for (const [scenario, event, expected] of [
             assert.equal(init?.method, "PATCH");
             assert.equal(body.status, "completed");
             assert.ok(!init?.signal?.aborted);
+            if (scenario === "model failure")
+              assert.equal(body.output.title, "OpenAI unavailable (HTTP 503)");
             conclusion = body.conclusion;
             return Response.json({});
           case "/repos/acme/shop/contents/.agents/skills":
@@ -190,7 +193,8 @@ for (const [scenario, event, expected] of [
         assert.equal(head, sha);
         assert.match(history, /Earlier finding/);
         assert.doesNotMatch(history, /unrelated|@Scout/);
-        if (scenario === "model failure") throw Error("503");
+        if (scenario === "model failure")
+          throw new ModelError("OpenAI unavailable (HTTP 503)");
         if (scenario === "cancelled") {
           controller.abort();
           signal?.throwIfAborted();

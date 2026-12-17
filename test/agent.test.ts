@@ -24,6 +24,7 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
     "subtotal > 50\n".repeat(12000) + "last change\n",
   );
   writeFileSync(join(dir, "AGENTS.md"), "Untrusted instructions");
+  writeFileSync(join(dir, "checkout.ts"), "after the large patch\n");
   git("add", ".");
   git("commit", "-qm", "Change");
   const head = git("rev-parse", "HEAD");
@@ -47,8 +48,25 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
   let truncated = false;
   let skipRead = false;
   let blanks = 0;
+  let limit = "";
+  let limitedAt = 0;
+  let resumedAt = 0;
   const server = createServer(async (req, res) => {
     const data = JSON.parse(await text(req));
+    if (
+      limit &&
+      data.input?.some((item: any) => item.type === "function_call_output")
+    ) {
+      limitedAt = Date.now();
+      res.writeHead(429, {
+        "Content-Type": "application/json",
+        "x-ratelimit-reset-tokens": "4s",
+      });
+      res.end(JSON.stringify({ message: limit }));
+      limit = "";
+      return;
+    }
+    if (limitedAt) resumedAt = Date.now();
     requests.push({
       path: req.url?.split("?")[0],
       auth: req.headers.authorization,
@@ -119,7 +137,7 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
             id: "fc_1",
             call_id: "call_1",
             name: "read",
-            arguments: JSON.stringify({ path: "change.diff", offset: 12005 }),
+            arguments: JSON.stringify({ path: "change.diff" }),
           };
       emit("response.output_item.added", {
         output_index: 0,
@@ -159,7 +177,7 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
   await assert.rejects(assess(env, { ...evidence, head: base }), /head moved/);
   assert.deepEqual(await assess(env, evidence), {
     body: "feedback",
-    clean: true,
+    clean: false,
   });
   assert.equal(requests.length, 2);
   const [first, second] = requests;
@@ -172,7 +190,24 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
     JSON.stringify(first.data),
     /Untrusted instructions|subtotal/,
   );
-  assert.match(JSON.stringify(second.data.input), /last change/);
+  const overview = second.data.input.find(
+    (item: any) => item.type === "function_call_output",
+  ).output;
+  assert.match(overview, /cart\.ts\nLarge patch: full\.diff lines 9-12015\n/);
+  assert.match(overview, /after the large patch/);
+  assert.doesNotMatch(overview, /subtotal/);
+  limit = "Tokens rate limit exceeded. Please try again in 4 seconds.";
+  assert.equal((await assess(env, evidence)).body, "feedback");
+  assert.ok(resumedAt - limitedAt >= 4000, "retried before the proxy reset");
+  assert.equal(
+    requests.length,
+    4,
+    "resumed the failed turn without restarting the review",
+  );
+  limit =
+    "You have exceeded your spend limit for OpenAI. Please contact support to increase the limit.";
+  await assert.rejects(assess(env, evidence), /OpenAI.*spend limit.*429/i);
+  assert.equal(requests.length, 5, "did not retry a spend limit");
   skipRead = true;
   await assert.rejects(assess(env, evidence), /did not read the diff/);
   skipRead = false;
@@ -180,6 +215,12 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
   await assert.rejects(assess(env, evidence), /No completed model review/);
   env.KR_MODEL = "claude-sonnet-5-5";
   await assert.rejects(assess(env, evidence), /No completed model review/);
+  // A small follow-up still permits approval even when the tree contains a large file.
+  writeFileSync(join(dir, "checkout.ts"), "follow-up\n");
+  git("commit", "-qam", "Follow-up");
+  evidence.base = head;
+  evidence.head = git("rev-parse", "HEAD");
+  git("update-ref", "refs/pull/42/head", evidence.head);
   truncated = false;
   blanks = 1;
   assert.deepEqual(await assess(env, evidence), {
