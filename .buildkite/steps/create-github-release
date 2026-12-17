@@ -25,7 +25,7 @@ Download KiteReviewer without installing npm, Node.js or Bun:
 - macOS: [Apple silicon]($download/kitereviewer-darwin-arm64) · [Intel]($download/kitereviewer-darwin-x64)
 - Linux (glibc): [ARM64]($download/kitereviewer-linux-arm64) · [x64]($download/kitereviewer-linux-x64)
 
-Rename the download to \`kitereviewer\`, then run \`chmod +x kitereviewer\` and \`./kitereviewer --demo\` in a writable directory. The macOS builds are not notarized.
+Rename the download to \`kitereviewer\`, then run \`chmod +x kitereviewer\` and \`./kitereviewer\` to connect with Buildkite via OAuth. For a local demo without accounts, run \`./kitereviewer --demo\` in a writable directory. The macOS builds are not notarized.
 
 Runtime image: \`ghcr.io/$repo:$version\`
 EOF

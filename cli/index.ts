@@ -7,30 +7,24 @@ import open from "open";
 import { begin, buildkite, changeRuntime, discover } from "./pipelines.ts";
 import { latestRelease } from "./releases.ts";
 import { demoApi, simulate } from "./demo.ts";
+import { authorize } from "./oauth.ts";
 
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log(`KiteReviewer | GitHub pull request reviews on Buildkite
- kitereviewer --demo          Simulate all services locally (default)
- kitereviewer --live          Use BUILDKITE_API_TOKEN and Buildkite Model Providers
+ kitereviewer                 Connect to Buildkite with OAuth
+ kitereviewer --demo          Simulate all services locally
  Add --no-open to print the URL without opening a browser.`);
   process.exit();
 }
-const demo = !args.includes("--live");
+const demo = args.includes("--demo");
 if (
   args.some((a) => !["--live", "--demo", "--no-open"].includes(a)) ||
-  (!demo && args.includes("--demo"))
+  (demo && args.includes("--live"))
 )
   throw Error("Invalid arguments. See --help.");
-if (!demo && !process.env.BUILDKITE_API_TOKEN) {
-  console.error(
-    "Set BUILDKITE_API_TOKEN for live mode. Create a token at https://buildkite.com/user/api-access-tokens with read_organizations, read_clusters, read_pipelines, write_pipelines and, for setup, write_secrets.",
-  );
-  process.exit(1);
-}
-const api = demo
-  ? demoApi(".demo.json")
-  : buildkite(process.env.BUILDKITE_API_TOKEN!);
+let api = demo ? demoApi(".demo.json") : undefined;
+let login: Awaited<ReturnType<typeof authorize>> | undefined;
 // Bun mounts --asset=cli/dist beside the compiled entry point.
 const root = join(import.meta.dirname, "dist");
 const files = new Map<string, Buffer>();
@@ -45,15 +39,35 @@ for (const entry of readdirSync(root, {
     readFileSync(path),
   );
 }
-const latest = demo
-  ? "2026.12.18-1093000"
-  : await latestRelease().catch(() => "");
+let latest = demo ? "2026.12.18-1093000" : "";
 let origin: string;
 const pending = new Map<string, Awaited<ReturnType<typeof begin>>>();
-async function action(path: string, { org, settings }: any) {
+async function action(path: string, { org, settings, code }: any) {
+  if (!demo && path === "/connect") {
+    login = await authorize();
+    api = undefined;
+    pending.clear();
+    return { code: login.code, url: login.url };
+  }
+  if (!api) {
+    if (path === "/init") return { demo, connected: false };
+    if (path === "/poll" && login && login.code === code) {
+      const attempt = login;
+      const result = await attempt.poll();
+      if (login !== attempt)
+        throw Error("Buildkite sign-in was replaced. Reload to reconnect.");
+      if (!result.token) return { delay: result.delay };
+      login = undefined;
+      api = buildkite(result.token);
+      latest = await latestRelease().catch(() => "");
+      return { connected: true };
+    }
+    throw Error("Buildkite sign-in required. Connect again.");
+  }
   if (path === "/init")
     return {
       demo,
+      connected: true,
       latest,
       orgs: (await api("")).map(({ name, slug }: any) => ({ name, slug })),
     };
@@ -178,6 +192,18 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify(await action(pathname, JSON.parse(body))));
   } catch (error) {
     const message = String(error);
+    if (!demo && /^Error: Buildkite .*: 401\./.test(message)) {
+      api = undefined;
+      pending.clear();
+      res
+        .writeHead(401)
+        .end(
+          JSON.stringify({
+            error: "Buildkite session expired. Connect again.",
+          }),
+        );
+      return;
+    }
     res.writeHead(400).end(
       JSON.stringify({
         error: /^Error: (Buildkite |Reviewer |Settings |Check |Select )/.test(

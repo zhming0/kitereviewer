@@ -263,6 +263,19 @@ footer {
 footer:empty {
   display: none;
 }
+.device-code {
+  margin: 20px 0;
+  font: 600 26px monospace;
+  letter-spacing: 3px;
+  color: #362283;
+}
+.connect {
+  margin-top: 32px;
+}
+.authorize {
+  font-weight: 600;
+  margin: 8px 0;
+}
 button {
   cursor: pointer;
   color: white;

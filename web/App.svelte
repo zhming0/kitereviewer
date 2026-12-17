@@ -36,6 +36,8 @@
   let operation: "upgrade" | "rollback" | undefined;
   $: target = operation === "rollback" ? original?.previous : latest;
   let demo: boolean | undefined,
+    code = "",
+    verificationUrl = "",
     step = 0,
     error = "",
     busy = true,
@@ -66,9 +68,14 @@
     const res = await fetch("/" + path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ org, settings }),
+      body: JSON.stringify(path === "poll" ? { code } : { org, settings }),
     });
     const data = await res.json();
+    if (res.status === 401) {
+      org = "";
+      warnings = [];
+      step = 0;
+    }
     if (!res.ok) throw Error(data.error);
     return data;
   }
@@ -104,14 +111,32 @@
     ({ clusters, reviewers, warnings } = await request("list"));
     if (!reviewers.length && !warnings.length && latest) start();
   }
-  onMount(() => {
-    void run(async () => {
-      ({ demo, orgs, latest } = await request("init"));
-      org = orgs[0]?.slug;
-      if (!org) throw Error("No accessible Buildkite organizations.");
-      await load();
-    });
-  });
+  async function init() {
+    const session = await request("init");
+    demo = session.demo;
+    if (!session.connected) return;
+    ({ orgs, latest } = session);
+    org = orgs[0]?.slug;
+    if (!org)
+      throw Error(
+        "No accessible Buildkite organizations. Check your organization access, then reload.",
+      );
+    await load();
+  }
+  onMount(() => void run(init));
+  async function connect() {
+    try {
+      ({ code, url: verificationUrl } = await request("connect"));
+      while (true) {
+        const result = await request("poll");
+        if (result.connected) break;
+        await new Promise((resolve) => setTimeout(resolve, result.delay));
+      }
+    } finally {
+      code = "";
+    }
+    await init();
+  }
   function preview(r: Reviewer, action: "upgrade" | "rollback") {
     start(r);
     operation = action;
@@ -164,39 +189,45 @@
 {/snippet}
 <header>
   <div class="brand">{@render kite()}KiteReviewer</div>
-  {#if demo !== undefined}<span class="badge" class:live={!demo}>
-      <FlaskConical size={15} />{demo ? "Demo mode" : "Live mode"}
+  {#if org}<span class="badge" class:live={!demo}>
+      {#if demo}<FlaskConical size={15} />Demo mode{:else}<ShieldCheck
+          size={15}
+        />Live mode{/if}
     </span>{/if}
 </header>
 <main>
-  <div class="bar">
-    <button class="plain" disabled={busy} onclick={() => run(load)}>
-      <Box size={17} /> Reviewers
-    </button>
-    {#if org && step !== 1}<label class="org">
-        <Building2 size={16} /><select
-          aria-label="Buildkite organization"
-          disabled={busy}
-          value={org}
-          onchange={switchOrg}
-        >
-          {#each orgs as o}<option value={o.slug}>{o.name}</option>{/each}
-        </select><ChevronsUpDown size={14} />
-      </label>{/if}
-  </div>
+  {#if org}<div class="bar">
+      <button class="plain" disabled={busy} onclick={() => run(load)}>
+        <Box size={17} /> Reviewers
+      </button>
+      {#if org && step !== 1}<label class="org">
+          <Building2 size={16} /><select
+            aria-label="Buildkite organization"
+            disabled={busy}
+            value={org}
+            onchange={switchOrg}
+          >
+            {#each orgs as o}<option value={o.slug}>{o.name}</option>{/each}
+          </select><ChevronsUpDown size={14} />
+        </label>{/if}
+    </div>{/if}
   {#each warnings as w}<p role="alert">{w}</p>{/each}
   <section>
     <aside>
       <small>
-        {step === 0
-          ? "Workspace"
-          : operation
-            ? "Runtime"
-            : original
-              ? "Edit reviewer"
-              : "New reviewer"}
+        {!org
+          ? "Get started"
+          : step === 0
+            ? "Workspace"
+            : operation
+              ? "Runtime"
+              : original
+                ? "Edit reviewer"
+                : "New reviewer"}
       </small>
-      {#if operation}<h2>{original?.name}</h2>
+      {#if !org}<h2>KiteReviewer</h2>
+        <p>Create and manage your GitHub review bot with Buildkite.</p>
+      {:else if operation}<h2>{original?.name}</h2>
         <p>
           {operation === "upgrade" ? "Upgrade" : "Roll back"} the runtime for both
           pipelines.
@@ -267,12 +298,50 @@
     <form
       onsubmit={(e) => {
         e.preventDefault();
+        if (!org) return;
         if (step === 3) run(save);
         else step++;
       }}
     >
       <fieldset disabled={busy}>
-        {#if step === 0}
+        {#if !org}
+          {#if code}
+            <h1>Authorize KiteReviewer</h1>
+            <p>
+              Open Buildkite and enter or confirm this code. Choose your
+              organization and approve access.
+            </p>
+            <div class="device-code">{code}</div>
+            <a
+              class="authorize"
+              href={verificationUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open Buildkite ↗
+            </a>
+            <p role="status">
+              Waiting for approval. This page will update automatically.
+            </p>
+          {:else}
+            <h1>Connect to Buildkite</h1>
+            <p>
+              Sign in on Buildkite to choose your organization and find existing
+              reviewers.
+            </p>
+            <div class="note">
+              <ShieldCheck size={18} />
+              <div>
+                KiteReviewer requests access to read organizations and clusters,
+                manage pipelines and write secrets. Nothing changes until you
+                confirm setup.
+              </div>
+            </div>
+            <button type="button" class="connect" onclick={() => run(connect)}>
+              Connect with Buildkite <ArrowRight size={17} />
+            </button>
+          {/if}
+        {:else if step === 0}
           <h1>Reviewers</h1>
           {#if notice}<p role="status">{notice}</p>{/if}
           {#if !latest}<p role="alert">
@@ -528,7 +597,7 @@
           {/if}
         {/if}
         {#if error}<p role="alert">{error}</p>{/if}
-        {#if busy}<p role="status">Working…</p>{/if}
+        {#if busy && !code}<p role="status">Working…</p>{/if}
         <footer>
           {#if step === 4}<button type="button" onclick={() => run(load)}>
               View reviewers <ArrowRight size={16} />
@@ -570,10 +639,12 @@
     </form>
   </section>
   <div class="caption">
-    {demo
-      ? "GitHub, Buildkite and OpenAI are simulated. Only local demo data is saved."
-      : demo === false
-        ? "Live services · Changes are saved in Buildkite."
-        : ""}
+    {!org
+      ? "Sign-in lasts until you stop the wizard or your session expires."
+      : demo
+        ? "GitHub, Buildkite and OpenAI are simulated. Only local demo data is saved."
+        : demo === false
+          ? "Live services · Changes are saved in Buildkite."
+          : ""}
   </div>
 </main>
