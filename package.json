@@ -7,10 +7,8 @@
     "node": ">=22.19"
   },
   "scripts": {
-    "start": "npm run build:web && node cli/index.ts",
-    "demo": "npm start -- --demo",
-    "build:web": "vite build web --logLevel error",
-    "build": "npm run build:web && bash scripts/build-binaries",
+    "start": "vite web",
+    "build": "vite build web",
     "test": "node --test test/*.test.ts",
     "check": "svelte-check --tsconfig ./tsconfig.json && tsc --noEmit"
   },
@@ -20,7 +18,6 @@
     "@lucide/svelte": "^1.93.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/node": "^22.20.8",
-    "bun": "1.4.4",
     "prettier": "^3.10.3",
     "prettier-plugin-svelte": "^4.2.0",
     "svelte": "^5.61.1",
@@ -29,7 +26,6 @@
     "vite": "^8.4.4"
   },
   "dependencies": {
-    "open": "^11.0.4",
     "yaml": "^2.9.1"
   }
 }

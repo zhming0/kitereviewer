@@ -263,18 +263,16 @@ footer {
 footer:empty {
   display: none;
 }
-.device-code {
-  margin: 20px 0;
-  font: 600 26px monospace;
-  letter-spacing: 3px;
-  color: #362283;
-}
 .connect {
   margin-top: 32px;
 }
-.authorize {
-  font-weight: 600;
-  margin: 8px 0;
+.try {
+  margin-top: 14px;
+  color: var(--purple);
+  padding: 10px 0;
+}
+header .badge {
+  margin-left: auto;
 }
 button {
   cursor: pointer;
@@ -366,6 +364,21 @@ h3 {
 details {
   margin: 18px 0;
 }
+.policy {
+  width: 100%;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+.policy summary {
+  font-weight: 600;
+  padding: 6px 0;
+}
+.policy blockquote {
+  margin: 10px 0;
+  padding: 12px 16px;
+  border-left: 3px solid var(--purple);
+  background: #f6f5ff;
+}
 summary,
 a {
   color: var(--purple);
@@ -427,6 +440,18 @@ pre {
   }
   .badge {
     font-size: 12px;
+    padding: 5px 7px;
+    white-space: nowrap;
+  }
+  header {
+    padding: 0 3vw;
+    gap: 4px;
+  }
+  header button {
+    white-space: nowrap;
+  }
+  .badge svg {
+    display: none;
   }
   section {
     display: block;

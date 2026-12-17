@@ -14,7 +14,7 @@ steps:
 
   - wait
 
-  - label: ":github: Create GitHub release"
+  - label: ":github: Publish the wizard and GitHub release"
     secrets:
       - GITHUB_TOKEN
     command: .buildkite/steps/create-github-release

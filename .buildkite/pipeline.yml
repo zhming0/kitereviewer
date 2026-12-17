@@ -2,23 +2,24 @@ agents:
   queue: hosted-amd64-small
 
 steps:
-  - label: ":typescript: Check, test and build standalone wizards"
-    key: binaries
+  - label: ":typescript: Check, test and build the hosted wizard"
+    key: site
     image: node:22.22-bookworm
     commands:
       - npm ci
       - npm run check
       - npm test
       - npm run build
-      - node test/binary.ts dist/kitereviewer-linux-x64
-    artifact_paths: "dist/kitereviewer-*"
+    artifact_paths:
+      - "dist/index.html"
+      - "dist/assets/*"
 
   - label: ":docker: Runtime smoke test"
     command: .buildkite/steps/smoke-test
 
   - block: ":rocket: Release"
     if: build.branch == "main"
-    prompt: "Publish the runtime image and GitHub release with standalone wizards?"
+    prompt: "Publish the runtime image, GitHub Pages wizard and GitHub release?"
 
   - label: ":pipeline: Upload release pipeline"
     if: build.branch == "main"

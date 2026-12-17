@@ -1,5 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { builtInPolicy } from "../shared/policy.ts";
+  import { authorizationUrl, exchange } from "./oauth.ts";
+  import {
+    begin,
+    buildkite,
+    changeRuntime,
+    discover,
+    SessionExpired,
+    type Api,
+  } from "./pipelines.ts";
+  import { register, returnToWizard } from "./registration.ts";
+  import { demoApi, diff } from "./demo.ts";
   import {
     ArrowRight,
     ArrowLeft,
@@ -16,6 +28,7 @@
   } from "@lucide/svelte";
   import {
     defaults,
+    calver,
     modelId,
     provider,
     supportsClaude,
@@ -40,9 +53,12 @@
   let selectedProvider: keyof typeof MODEL_IDS = provider(defaults.model);
   $: claudeAvailable = supportsClaude(original?.version ?? latest);
   $: target = operation === "rollback" ? original?.previous : latest;
-  let demo: boolean | undefined,
-    code = "",
-    verificationUrl = "",
+  const callback = new URL("./", location.href).href;
+  let api: Api;
+  let pending: Awaited<ReturnType<typeof begin>> | undefined;
+  let demo = false,
+    returning = false,
+    install = "",
     step = 0,
     error = "",
     busy = true,
@@ -51,7 +67,7 @@
     org = (event.target as HTMLSelectElement).value;
     void run(load);
   }
-  let result: { post: { body: string }; diff: string } | undefined;
+  let result = false;
   const steps = ["Workspace", "Review rules", "Confirm"];
   const rows = {
     model: "Review model",
@@ -65,31 +81,22 @@
       ? value
         ? "Yes"
         : "No"
-      : value || "Built-in only";
+      : value || "No shared repository";
   $: changes = (Object.keys(rows) as (keyof typeof rows)[]).filter(
     (k) => !original || original[k] !== settings[k],
   );
-  async function request(path: string) {
-    const res = await fetch("/" + path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(path === "poll" ? { code } : { org, settings }),
-    });
-    const data = await res.json();
-    if (res.status === 401) {
-      org = "";
-      warnings = [];
-      step = 0;
-    }
-    if (!res.ok) throw Error(data.error);
-    return data;
-  }
   async function run(task: () => Promise<void>) {
     busy = true;
     error = "";
     try {
       await task();
     } catch (e) {
+      if (e instanceof SessionExpired) {
+        org = "";
+        warnings = [];
+        step = 0;
+        pending = undefined;
+      }
       error = (e as Error).message;
     } finally {
       busy = false;
@@ -106,7 +113,8 @@
       ? { ...existing }
       : { ...defaults, cluster: clusters[0]?.id ?? "" };
     step = existing ? 2 : 1;
-    result = undefined;
+    result = false;
+    install = "";
     error = "";
   }
   async function load() {
@@ -116,14 +124,33 @@
     reviewers = [];
     clusters = [];
     warnings = [];
-    ({ clusters, reviewers, warnings } = await request("list"));
+    ({ reviewers, warnings } = (await discover(api, org))!);
+    clusters = await api(`/${org}/clusters`);
     if (!reviewers.length && !warnings.length && latest) start();
   }
   async function init() {
-    const session = await request("init");
-    demo = session.demo;
-    if (!session.connected) return;
-    ({ orgs, latest } = session);
+    const params = new URLSearchParams(location.search);
+    if (!demo) {
+      if (!params.has("code") && !params.has("error")) return;
+      history.replaceState(null, "", callback);
+      const state = params.get("state");
+      const code = params.get("code");
+      if (state?.startsWith("github-") && code) {
+        returning = true;
+        returnToWizard(state, code);
+        return;
+      }
+      api = buildkite(await exchange(params, callback));
+      const tag =
+        document.querySelector<HTMLMetaElement>(
+          'meta[name="kitereviewer-runtime"]',
+        )?.content ?? "";
+      latest = calver.test(tag) ? tag : "";
+    } else {
+      api = demoApi();
+      latest = "2026.12.18-1093000";
+    }
+    orgs = await api("");
     org = orgs[0]?.slug;
     if (!org)
       throw Error(
@@ -133,17 +160,7 @@
   }
   onMount(() => void run(init));
   async function connect() {
-    try {
-      ({ code, url: verificationUrl } = await request("connect"));
-      while (true) {
-        const result = await request("poll");
-        if (result.connected) break;
-        await new Promise((resolve) => setTimeout(resolve, result.delay));
-      }
-    } finally {
-      code = "";
-    }
-    await init();
+    location.assign(await authorizationUrl(callback));
   }
   function preview(r: Reviewer, action: "upgrade" | "rollback") {
     start(r);
@@ -153,29 +170,96 @@
   async function save() {
     if (operation && original) {
       const message = `${original.name} ${operation === "upgrade" ? "upgraded" : "rolled back"} to ${target}.`;
-      await request(operation);
+      await changeRuntime(api, org, original, operation, latest);
       await load();
       notice = message;
       return;
     }
-    const data = await request(original ? "edit" : "create");
-    if (data.manifest) {
-      const form = document.createElement("form");
-      form.method = "POST";
-      form.action = `https://github.com${owner ? `/organizations/${encodeURIComponent(owner)}` : ""}/settings/apps/new?state=${data.state}`;
-      const input = document.createElement("input");
-      input.type = "hidden";
-      input.name = "manifest";
-      input.value = JSON.stringify(data.manifest);
-      form.append(input);
-      document.body.append(form);
-      form.submit();
-      return;
+    if (original) {
+      await discover(api, org, { ...original, ...settings });
+    } else {
+      const setup = await begin(
+        api,
+        org,
+        settings,
+        callback,
+        demo ? "2026.12.17-1153010" : latest,
+      );
+      if (demo)
+        await setup.finish({
+          id: 1,
+          slug: "demo",
+          pem: "simulated",
+          webhook_secret: "simulated",
+        });
+      else pending = setup;
     }
-    if (!original) settings.id = data.id;
     step = 4;
   }
+  async function registerApp() {
+    install = await register(pending!, owner);
+    pending = undefined;
+  }
 </script>
+
+{#snippet policyDetails()}
+  <details class="policy">
+    <summary>Built-in policy, skills and data access</summary>
+    <h3>Built-in instructions</h3>
+    {#if original && !demo && original.version !== latest}
+      <p>
+        This preview describes the current release. Your installed runtime ({original.version})
+        may differ.
+      </p>
+    {/if}
+    <blockquote>{builtInPolicy}</blockquote>
+    <p>
+      The image contains this policy and no bundled skills. The reviewer reads
+      guidance as text. It does not run scripts from the repository.
+    </p>
+    <p>
+      Mentions and reviewer requests don’t start reviews. GitHub shows the
+      review on the pull request. Check build status in Buildkite.
+    </p>
+    <h3>What {provider(settings.model)} receives</h3>
+    <p>
+      For each eligible PR, the reviewer sends the diff and these instructions
+      to the model. It adds guidance from the default branches, in this order:
+    </p>
+    {#if settings.policy}
+      <p>
+        <b>{settings.policy}</b>: policy.md (required) and
+        skills/&lt;name&gt;/SKILL.md.
+      </p>
+    {:else}
+      <p>No shared policy repository selected.</p>
+    {/if}
+    <p>
+      <b>Reviewed repository</b>: AGENTS.md and
+      .agents/skills/&lt;name&gt;/SKILL.md, when present. Keep secrets out of
+      these files.
+    </p>
+    <h3>What Buildkite stores</h3>
+    <p>
+      Pipeline settings include the model, review rules, app ID, image version
+      and shared repository name. The reviewer fetches guidance at review time
+      instead of copying it into the pipelines.
+    </p>
+    <p>
+      Buildkite Secrets holds the app private key. The webhook trigger uses a
+      separate signing secret. Builds receive PR event data. GitHub stores the
+      posted review.
+    </p>
+    {#if demo}<p>In this demo, nothing leaves the tab.</p>
+    {:else if latest}<a
+        href={`https://github.com/zhming0/kitereviewer/tree/${latest}/runtime`}
+        target="_blank"
+        rel="noreferrer"
+      >
+        Inspect runtime {latest} ↗
+      </a>{/if}
+  </details>
+{/snippet}
 
 {#snippet kite()}
   <svg
@@ -201,10 +285,16 @@
       {#if demo}<FlaskConical size={15} />Demo mode{:else}<ShieldCheck
           size={15}
         />Live mode{/if}
-    </span>{/if}
+    </span><button
+      class="plain"
+      disabled={busy}
+      onclick={() => location.reload()}
+    >
+      {demo ? "Exit demo" : "Sign out"}
+    </button>{/if}
 </header>
 <main>
-  {#if org}<div class="bar">
+  {#if org && !pending}<div class="bar">
       <button class="plain" disabled={busy} onclick={() => run(load)}>
         <Box size={17} /> Reviewers
       </button>
@@ -321,23 +411,11 @@
     >
       <fieldset disabled={busy}>
         {#if !org}
-          {#if code}
-            <h1>Authorize KiteReviewer</h1>
+          {#if returning}
+            <h1>Return to KiteReviewer</h1>
             <p>
-              Open Buildkite and enter or confirm this code. Choose your
-              organization and approve access.
-            </p>
-            <div class="device-code">{code}</div>
-            <a
-              class="authorize"
-              href={verificationUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Open Buildkite ↗
-            </a>
-            <p role="status">
-              Waiting for approval. This page will update automatically.
+              Go back to the original tab to finish setup. If you closed it,
+              check the app and pipelines before trying again.
             </p>
           {:else}
             <h1>Connect to Buildkite</h1>
@@ -356,13 +434,25 @@
             <button type="button" class="connect" onclick={() => run(connect)}>
               Connect with Buildkite <ArrowRight size={17} />
             </button>
+            <button
+              type="button"
+              class="plain try"
+              onclick={() => {
+                demo = true;
+                run(init);
+              }}
+            >
+              <FlaskConical size={16} /> Try the demo
+            </button>
+            <em>No account or installation required for the demo.</em>
           {/if}
         {:else if step === 0}
           <h1>Reviewers</h1>
           {#if notice}<p role="status">{notice}</p>{/if}
           {#if !latest}<p role="alert">
-              Could not find a runtime image. Check access to ghcr.io and
-              restart KiteReviewer. Existing reviewers can still be edited.
+              This build has no published runtime. Open the released wizard to
+              create or upgrade a reviewer. Existing reviewers can still be
+              edited.
             </p>{/if}
           {#each reviewers as r}<div class="item">
               <button type="button" class="plain edit" onclick={() => start(r)}>
@@ -523,6 +613,7 @@
               bind:value={settings.policy}
             />
           </label>
+          {@render policyDetails()}
           {#if original && !supportsTrust(original.version)}
             <p role="alert">
               This version can review and approve external PRs. Upgrade to
@@ -561,9 +652,8 @@
           <h1>How to remove {original.name}</h1>
           {#if demo}
             <p>
-              This example shows the steps for a live reviewer. To reset all
-              demo reviewers, stop the wizard and delete .demo.json from its
-              working directory.
+              This example shows the steps for a live reviewer. Exit the demo to
+              clear all simulated reviewers.
             </p>
           {:else}
             <p>
@@ -674,6 +764,7 @@
               </strong>
             </div>{/each}
           {#if !changes.length}<p>No changes to save.</p>{/if}
+          {@render policyDetails()}
           {#if original}<p>
               Only the settings above will change. Manage repository access in
               GitHub.
@@ -687,7 +778,7 @@
                 one secret for the GitHub App private key. The GitHub App reads
                 contents and writes pull request reviews. {demo
                   ? "Sample repository: northstar/store."
-                  : "Register the App and select repositories on GitHub. Keep this command running until installation."}
+                  : "Register the App and select repositories on GitHub. Keep this tab open until installation."}
               </div>
             </div>{/if}
           {#if !demo}{#if !original}<p>
@@ -698,6 +789,37 @@
                 settings.model,
               )} receives diffs and guidance. Builds and requests may incur charges.
             </p>{/if}
+        {:else if pending}
+          <h1>Register {settings.name} on GitHub</h1>
+          <p>
+            Both pipelines are in place. The trigger stays disabled until GitHub
+            returns the app credentials.
+          </p>
+          {#if busy}
+            <p role="status">
+              Complete registration in the GitHub tab. Keep this tab open.
+            </p>
+          {:else if error}
+            <p>
+              Check the GitHub App, pipelines and secrets for kr-{pending.id} before
+              retrying. Reload to reconnect.
+            </p>
+          {:else}
+            <p>Keep this page open. GitHub will open in a new tab.</p>
+            <button
+              type="button"
+              class="connect"
+              onclick={() => run(registerApp)}
+            >
+              Register on GitHub ↗
+            </button>
+          {/if}
+        {:else if install}
+          <h1>Install {settings.name}</h1>
+          <p>Choose which repositories the app may review on GitHub.</p>
+          <a href={install} target="_blank" rel="noreferrer">
+            Install GitHub App ↗
+          </a>
         {:else}
           <h1>{original ? "Changes saved" : `${settings.name} is ready`}</h1>
           <p>
@@ -709,34 +831,28 @@
             <div class="pr">
               <b><GitPullRequest size={17} /> northstar/store #42</b>
               <p>Update the free shipping threshold</p>
-              {#if result}<pre>{result.diff
-                    .split("\n")
-                    .slice(-2)
-                    .join("\n")}</pre>
+              {#if result}<pre>{diff.split("\n").slice(-2).join("\n")}</pre>
                 <b>{settings.name} commented</b>
-                <p>{result.post.body}</p>
-              {:else}<button
-                  type="button"
-                  onclick={() =>
-                    run(async () => {
-                      result = await request("sample");
-                    })}
-                >
+                <p>
+                  cart.ts:3 · A $50 cart now pays $5 shipping. Keep &gt;= so
+                  orders at the free shipping threshold still qualify.
+                </p>
+              {:else}<button type="button" onclick={() => (result = true)}>
                   <Play size={15} />Run sample PR
                 </button>{/if}
             </div>
           {/if}
         {/if}
         {#if error}<p role="alert">{error}</p>{/if}
-        {#if busy && !code}<p role="status">Working…</p>{/if}
+        {#if busy && !pending}<p role="status">Working…</p>{/if}
         <footer>
-          {#if step === 4 || step === 5}<button
+          {#if !pending && (step === 4 || step === 5)}<button
               type="button"
               onclick={() => run(load)}
             >
               View reviewers <ArrowRight size={16} />
             </button>
-          {:else if step > 0}
+          {:else if step > 0 && !pending}
             {#if step > 1 || reviewers.length}<button
                 class="plain"
                 type="button"
@@ -767,7 +883,7 @@
                     ? "Save changes"
                     : demo
                       ? "Create reviewer"
-                      : "Create pipelines & register"
+                      : "Create pipelines"
                   : "Continue"}<ArrowRight size={17} />
             </button>
           {/if}
@@ -777,11 +893,9 @@
   </section>
   <div class="caption">
     {!org
-      ? "Sign-in lasts until you stop the wizard or your session expires."
+      ? "Sign-in ends when you reload, close the tab or your session expires."
       : demo
-        ? "GitHub, Buildkite and model responses are simulated. Only local demo data is saved."
-        : demo === false
-          ? "Live services · Changes are saved in Buildkite."
-          : ""}
+        ? "GitHub, Buildkite and model responses are simulated. Reload to reset the demo."
+        : "Live services · Changes are saved in Buildkite."}
   </div>
 </main>

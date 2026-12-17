@@ -1,4 +1,3 @@
-import { createHash, randomBytes } from "node:crypto";
 import { parseDocument, stringify } from "yaml";
 import {
   image,
@@ -14,6 +13,7 @@ export type Api = (
   method?: string,
   data?: unknown,
 ) => Promise<any>;
+export class SessionExpired extends Error {}
 export function buildkite(token: string): Api {
   return async (path, method = "GET", data) => {
     const result = [];
@@ -29,6 +29,8 @@ export function buildkite(token: string): Api {
           body: JSON.stringify(data),
         },
       );
+      if (res.status === 401)
+        throw new SessionExpired("Buildkite session expired. Connect again.");
       if (!res.ok)
         throw Error(
           `Buildkite ${method} ${path}: ${res.status}. Check permissions and any partially created resources.`,
@@ -118,7 +120,7 @@ export async function begin(
   api: Api,
   org: string,
   s: Settings,
-  origin: string,
+  callback: string,
   version: string,
 ) {
   validate(s, version);
@@ -126,7 +128,7 @@ export async function begin(
     throw Error(
       "Reviewer setup requires an image with contributor checks. Restart after the next release.",
     );
-  const id = randomBytes(6).toString("hex");
+  const id = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
   const root = `/${org}/pipelines`;
   const review = await api(root, "POST", pipeline(s, id, "review", version));
   const hook = await api(root, "POST", pipeline(s, id, "webhook", version));
@@ -147,7 +149,7 @@ export async function begin(
     manifest: {
       name: s.name,
       url: "https://github.com/zhming0/kitereviewer",
-      redirect_url: `${origin}/callback`,
+      redirect_url: callback,
       hook_attributes: { url: trigger.endpoint_url, active: true },
       public: false,
       default_permissions: { contents: "read", pull_requests: "write" },
@@ -242,9 +244,7 @@ function read(pair: Pipeline[], id: string) {
     updates: bool(h.KR_UPDATES),
   };
   validate(settings, version);
-  const revision = createHash("sha256")
-    .update(JSON.stringify(docs.map((d) => d.p.configuration)))
-    .digest("hex");
+  const revision = JSON.stringify(docs.map((d) => d.p.configuration));
   return {
     docs,
     reviewer: {

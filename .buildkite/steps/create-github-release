@@ -4,52 +4,37 @@ set -euo pipefail
 version=$(buildkite-agent meta-data get release-version)
 commit=$(buildkite-agent meta-data get release-commit)
 repo=zhming0/kitereviewer
-releases="https://api.github.com/repos/$repo/releases"
 
-buildkite-agent artifact download 'dist/kitereviewer-*' . --step binaries
-assets=(dist/kitereviewer-{linux,darwin}-{arm64,x64})
-for asset in "${assets[@]}"; do
-  test -s "$asset"
-done
+site=$(mktemp -d)
+trap 'rm -rf "$site"' EXIT
+buildkite-agent artifact download 'dist/*' "$site" --step site
+test -s "$site/dist/index.html"
+test -d "$site/dist/assets"
+# The policy shown by the wizard and the image it installs must come from the same commit.
+grep -q RELEASE_VERSION "$site/dist/index.html"
+sed -i "s/RELEASE_VERSION/$version/" "$site/dist/index.html"
+touch "$site/dist/.nojekyll"
 
-github() {
-  curl --fail-with-body --silent --show-error -H "Authorization: Bearer $GITHUB_TOKEN" "$@"
+pages() {
+  git -C "$site/dist" -c credential.helper= \
+    -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f' "$@"
 }
+pages init -q -b gh-pages
+pages remote add origin "https://github.com/$repo.git"
+if [[ -n $(pages ls-remote origin refs/heads/gh-pages) ]]; then
+  pages fetch --depth=1 origin gh-pages
+  pages reset --mixed FETCH_HEAD
+fi
+pages add -A
+pages -c user.name=KiteReviewer -c user.email=kitereviewer@users.noreply.github.com \
+  commit --allow-empty -m "Deploy $version from $commit [skip ci]"
+pages push origin gh-pages
 
-download="https://github.com/$repo/releases/download/$version"
-notes=$(jq -Rs . <<EOF
-## Standalone wizard
+jq -n --arg tag "$version" --arg commit "$commit" --arg body \
+  "[Open KiteReviewer](https://zhming0.github.io/kitereviewer/) in your browser. Choose **Connect with Buildkite** or **Try the demo**. No download required.
 
-Download KiteReviewer without installing npm, Node.js or Bun:
-
-- macOS: [Apple silicon]($download/kitereviewer-darwin-arm64) · [Intel]($download/kitereviewer-darwin-x64)
-- Linux (glibc): [ARM64]($download/kitereviewer-linux-arm64) · [x64]($download/kitereviewer-linux-x64)
-
-Rename the download to \`kitereviewer\`, then run \`chmod +x kitereviewer\` and \`./kitereviewer\` to connect with Buildkite via OAuth. For a local demo without accounts, run \`./kitereviewer --demo\` in a writable directory. The macOS builds are not notarized.
-
-Runtime image: \`ghcr.io/$repo:$version\`
-EOF
-)
-
-# Keep the release hidden until every platform is downloadable.
-id=$(github \
-  -H 'Content-Type: application/json' \
-  --data @- "$releases" <<EOF | jq -er '.id'
-{
-  "tag_name": "$version",
-  "name": "$version",
-  "body": $notes,
-  "target_commitish": "$commit",
-  "draft": true,
-  "generate_release_notes": true
-}
-EOF
-)
-
-for asset in "${assets[@]}"; do
-  github -H 'Content-Type: application/octet-stream' --data-binary "@$asset" \
-    "https://uploads.github.com/repos/$repo/releases/$id/assets?name=${asset##*/}" >/dev/null
-done
-
-github -X PATCH -H 'Content-Type: application/json' --data '{"draft":false}' \
-  "$releases/$id" | jq -er '.html_url'
+Runtime image: \`ghcr.io/$repo:$version\`" \
+  '{tag_name: $tag, name: $tag, target_commitish: $commit, body: $body, generate_release_notes: true}' |
+  curl --fail-with-body --silent --show-error -H "Authorization: Bearer $GITHUB_TOKEN" \
+    -H 'Content-Type: application/json' --data @- "https://api.github.com/repos/$repo/releases" |
+  jq -er '.html_url'

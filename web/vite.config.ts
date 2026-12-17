@@ -15,5 +15,6 @@ export default defineConfig({
         .map((m) => m.id),
     }),
   },
-  build: { outDir: "../cli/dist", emptyOutDir: true },
+  base: "/kitereviewer/",
+  build: { outDir: "../dist", emptyOutDir: true },
 });

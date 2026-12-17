@@ -1,10 +1,10 @@
 # KiteReviewer design
 
-One local command should create a reviewer or edit one that already exists. Once setup finishes, GitHub delivers events directly to Buildkite. The installer holds no permanent state and runs no hosted service.
+GitHub Pages serves the static Svelte wizard. Once setup finishes, GitHub delivers events directly to Buildkite. The wizard holds no permanent state and needs no application server.
 
 ## First review
 
-The standalone CLI serves the embedded Svelte wizard on loopback and opens it in a browser. The user selects a Buildkite organization and cluster, names the reviewer, and chooses a model. A shared policy repository is optional. A preview shows the resources and permissions before the user commits to creating anything.
+The browser uses OAuth authorization code flow with S256 PKCE. Only the one-time state and verifier go into session storage during sign-in. The wizard keeps the access token in memory and opens GitHub App registration in a separate tab. The callback sends the one-time GitHub code to the wizard on a channel named by the random registration state. The wizard exchanges it directly with GitHub, then sends the credentials to Buildkite.
 
 The installer creates a webhook pipeline and a review pipeline through the [Pipelines API](https://buildkite.com/docs/apis/rest-api/pipelines). It creates a disabled [GitHub pipeline trigger](https://buildkite.com/docs/apis/rest-api/pipeline-triggers) so the [GitHub App manifest](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) can include the destination URL. The user confirms registration and installs the App on selected repositories. The installer configures signature verification using GitHub’s generated secret before enabling the trigger.
 
@@ -22,4 +22,4 @@ Built-in defaults should work without a configuration repository. Teams may shar
 
 ## First demo
 
-Create a reviewer, close the wizard, reopen it and change the model. Deliver a sample pull request and show the resulting comment. A local demo should clearly label simulated services and work without credentials. Verify live registration, webhook delivery and review submission separately in a consenting test environment.
+The demo creates simulated pipelines in memory and shows an example pull request and comment. Reloading clears the demo. Verify live registration, webhook delivery and review submission separately in a consenting test environment.

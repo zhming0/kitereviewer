@@ -2,10 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { parse } from "yaml";
-import { begin, changeRuntime, discover, type Api } from "../cli/pipelines.ts";
-import { sample, diff } from "../cli/demo.ts";
+import { begin, changeRuntime, discover, type Api } from "../web/pipelines.ts";
+import { diff } from "../web/demo.ts";
 import { defaults } from "../shared/settings.ts";
+import { builtInPolicy } from "../shared/policy.ts";
 import { route, review } from "../runtime/review.ts";
+
+const sample = {
+  action: "opened",
+  repository: { full_name: "northstar/store" },
+  installation: { id: 1 },
+  number: 42,
+  pull_request: {
+    state: "open",
+    draft: false,
+    user: { login: "piper" },
+    base: { repo: { id: 1 } },
+    head: { repo: { id: 1 }, sha: "a".repeat(40) },
+  },
+};
 
 test("register disabled, bind secrets to review builds, rediscover and edit without clobbering YAML", async () => {
   const pipelines = new Map<string, any>(),
@@ -32,10 +47,14 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
     api,
     "org",
     { ...defaults, name: "Scout", cluster: "blue" },
-    "http://localhost:5555",
+    "https://example.org/kitereviewer/",
     "2026.12.18-1100000",
   );
   assert.equal(triggers[0].enabled, false);
+  assert.equal(
+    setup.manifest.redirect_url,
+    "https://example.org/kitereviewer/",
+  );
   assert.equal(
     setup.manifest.hook_attributes.url,
     "https://example.invalid/hook",
@@ -224,6 +243,7 @@ for (const [approve, clean, change, expected] of [
           assert.equal(headers.get("Authorization"), "Token job-token");
           const payload = JSON.parse(String(init?.body));
           assert.equal(payload.model, "claude-sonnet-5-5");
+          assert.ok(payload.system.startsWith(builtInPolicy + "\n"));
           assert.match(payload.system, /trusted policy.md/);
           assert.deepEqual(payload.messages, [{ role: "user", content: diff }]);
           return Response.json({
@@ -243,6 +263,7 @@ for (const [approve, clean, change, expected] of [
           assert.equal(text.format.type, "json_object");
           assert.equal(store, false);
           assert.equal(model, "gpt-4.1");
+          assert.ok(input[0].content.startsWith(builtInPolicy + "\n"));
           for (const name of [
             "policy.md",
             "skills/money/SKILL.md",
