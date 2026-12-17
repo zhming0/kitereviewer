@@ -274,7 +274,7 @@
           <h1>Reviewers</h1>
           {#if notice}<p role="status">{notice}</p>{/if}
           {#if !latest}<p role="alert">
-              Could not find a release. Check GitHub CLI access and restart
+              Could not find a runtime image. Check access to ghcr.io and restart
               KiteReviewer. Existing reviewers can still be edited.
             </p>{/if}
           {#each reviewers as r}<div class="item">
@@ -412,11 +412,11 @@
             </code><code>+ {image(target)}</code>
           </details>
           {#if !demo && !target.startsWith("0.")}<a
-              href="https://github.com/zhming0/kitereviewer/releases/tag/{target}"
+              href="https://github.com/users/zhming0/packages/container/kitereviewer/versions"
               target="_blank"
               rel="noreferrer"
             >
-              Release notes ↗
+              Published images ↗
             </a>{/if}
           {#if !demo}<p>
               Confirm your agents can pull the target image before continuing.
