@@ -192,7 +192,7 @@ export async function begin(
       hook_attributes: { url: trigger.endpoint_url, active: true },
       public: false,
       default_permissions: {
-        contents: "read",
+        contents: s.approve ? "write" : "read",
         pull_requests: "write",
         ...(supportsInteractions(version)
           ? { issues: "read", checks: "write" }

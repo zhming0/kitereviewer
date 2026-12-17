@@ -13,6 +13,25 @@ import {
 const org = "northstar";
 const latest = "2026.12.17-1061222";
 
+test("GitHub App setup requests Contents write access only for approvals", async () => {
+  const api: Api = async () => ({
+    slug: "scout",
+    endpoint_url: "https://example.invalid/hook",
+  });
+  const settings = { ...defaults, name: "Scout", cluster: "dev" };
+  const callback = "https://example.invalid/";
+  const comments = await begin(api, org, settings, callback, latest);
+  const approvals = await begin(
+    api,
+    org,
+    { ...settings, approve: true },
+    callback,
+    latest,
+  );
+  assert.equal(comments.manifest.default_permissions.contents, "read");
+  assert.equal(approvals.manifest.default_permissions.contents, "write");
+});
+
 async function fixture(queue = "", version = "2026.12.17-1061221") {
   const pipelines = new Map();
   const triggers = new Map();
