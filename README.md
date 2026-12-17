@@ -1,8 +1,20 @@
 # KiteReviewer
 
-Create and edit GitHub pull request reviewers from a local browser wizard. After installation GitHub sends events directly to Buildkite. The wizard can stop.
+**Create & manage your GitHub review bot in 2 minutes with the local demo.**
 
-## Try it without accounts
+Use the same browser wizard to install a live bot. Once installed, GitHub sends pull requests directly to Buildkite for review. You can close the wizard.
+
+## Prerequisites
+
+For the demo, you only need a Mac or Linux machine with a browser. No accounts or API keys required.
+
+For [live setup](#live-setup-is-experimental), you also need:
+
+- Permission to register a GitHub App and install it on the repositories you want reviewed.
+- A Buildkite cluster with a default queue, Docker, Bash and Buildkite Secrets.
+- A Buildkite API token with access to manage pipelines, triggers and secrets, and an organization with OpenAI enabled in Buildkite Model Providers.
+
+## Try it
 
 Download the standalone wizard for your machine. It includes the browser interface and runs without npm, Node.js, Bun or a source checkout.
 
