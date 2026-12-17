@@ -1,6 +1,6 @@
 # KiteReviewer design
 
-GitHub Pages serves the static Svelte wizard. Once setup finishes, GitHub delivers events directly to Buildkite. The wizard holds no permanent state and needs no application server.
+GitHub Pages serves the [static Svelte wizard](https://mingplusplus.com/kitereviewer/). Once setup finishes, GitHub delivers events directly to Buildkite. The wizard holds no permanent state and needs no application server.
 
 ## First review
 
@@ -20,6 +20,6 @@ Show the proposed changes before saving. Preserve unrelated edits and flag unfam
 
 Built-in defaults should work without a configuration repository. Teams may share `policy.md` and `skills/<name>/SKILL.md` in a repository the App can read. Projects can add their own guidance in `AGENTS.md` and `.agents/skills/`. Read instructions from trusted default branches. Treat the proposed changes as review material, never as executable setup or authority to grant permissions.
 
-## First demo
+## Verification
 
-The demo creates simulated pipelines in memory and shows an example pull request and comment. Reloading clears the demo. Verify live registration, webhook delivery and review submission separately in a consenting test environment.
+Verify registration, webhook delivery and review submission in a test environment where you have permission to create resources and post reviews.

@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "yaml";
-import { demoApi } from "../web/demo.ts";
+import { defaults } from "../shared/settings.ts";
 import {
+  begin,
   buildkite,
   changeRuntime,
   discover,
@@ -12,14 +13,104 @@ import {
 const org = "northstar";
 const latest = "2026.12.17-1061222";
 
-async function fixture() {
-  const api = demoApi();
+async function fixture(queue = "", version = "2026.12.17-1061221") {
+  const pipelines = new Map();
+  const triggers = new Map();
+  const api: Api = async (path, method = "GET", data: any) => {
+    if (path.endsWith("/triggers")) {
+      const key = `${path}/trigger`;
+      if (method === "GET") return { items: [triggers.get(key)] };
+      const trigger = { id: "trigger", ...data };
+      triggers.set(key, trigger);
+      return { ...trigger, endpoint_url: "https://example.invalid/hook" };
+    }
+    if (path.includes("/triggers/")) {
+      const trigger = { ...triggers.get(path), ...data };
+      triggers.set(path, trigger);
+      return trigger;
+    }
+    if (path.endsWith("/secrets")) return {};
+    if (method === "GET") return pipelines.get(path) ?? [...pipelines.values()];
+    const key = method === "POST" ? `${path}/${data.slug}` : path;
+    const pipeline = { id: data.slug, ...pipelines.get(key), ...data };
+    pipelines.set(key, pipeline);
+    return pipeline;
+  };
+  const setup = await begin(
+    api,
+    org,
+    { ...defaults, name: "Scout", cluster: "dev", queue },
+    "https://example.invalid/",
+    version,
+  );
+  await setup.finish({
+    id: 2,
+    slug: "scout",
+    pem: "private material",
+    webhook_secret: "signature",
+  });
   const get = async () => (await discover(api, org))!.reviewers[0];
   const original = await get();
   const hook = `/${org}/pipelines/kr-${original.id}-webhook`;
-  const trigger = `${hook}/triggers/demo`;
+  const trigger = `${hook}/triggers/trigger`;
   return { api, get, original, hook, trigger };
 }
+
+test("new reviewers run both jobs directly in the pinned step image", async () => {
+  const version = "2026.12.18-1100000";
+  const { api, original } = await fixture("", version);
+  assert.equal(original.version, version);
+  for (const role of ["review", "webhook"]) {
+    const p = await api(`/${org}/pipelines/kr-${original.id}-${role}`);
+    const step = parse(p.configuration).steps[0];
+    assert.equal(step.image, `ghcr.io/zhming0/kitereviewer:${version}`);
+    assert.ok(step.command.includes(`node /app/runtime/index.ts ${role}`));
+    assert.doesNotMatch(step.command, /docker/);
+  }
+});
+
+test("both jobs use the chosen queue across setup, edits and upgrades", async () => {
+  const { api, get, original, hook } = await fixture("hosted-amd64-small");
+  const worker = hook.replace(/-webhook$/, "-review");
+  const agents = async (path: string) =>
+    parse((await api(path)).configuration).steps[0].agents;
+  assert.equal(original.queue, "hosted-amd64-small");
+  for (const path of [worker, hook])
+    assert.equal((await agents(path)).queue, original.queue);
+  await assert.rejects(
+    discover(api, org, { ...original, queue: "not a key" }),
+    /queue key/,
+  );
+  await discover(api, org, { ...original, queue: "linux:reviews.v2" });
+  await changeRuntime(api, org, await get(), "upgrade", latest);
+  for (const path of [worker, hook])
+    assert.equal((await agents(path)).queue, "linux:reviews.v2");
+  const pipeline = await api(worker);
+  pipeline.configuration = pipeline.configuration.replace(
+    "agents:",
+    "agents:\n      os: linux",
+  );
+  await discover(api, org, { ...(await get()), queue: "" });
+  assert.deepEqual(await agents(worker), { os: "linux" });
+  assert.equal(await agents(hook), undefined);
+  assert.equal((await get()).queue, "");
+});
+
+test("existing default queues survive a failed change to the second pipeline", async () => {
+  const { api, get, original, hook } = await fixture();
+  assert.equal(original.queue, "");
+  const failHook: Api = async (path, method, data) => {
+    if (path === hook && method === "PATCH") throw Error("offline");
+    return api(path, method, data);
+  };
+  await assert.rejects(
+    discover(failHook, org, { ...original, queue: "reviewers" }),
+    /offline/,
+  );
+  assert.deepEqual(await get(), original);
+  await discover(api, org, { ...original, queue: "reviewers" });
+  assert.equal((await get()).queue, "reviewers");
+});
 
 test("upgrade and rollback migrate the managed trigger and gate requested reviewers", async () => {
   const { api, get, original, hook, trigger } = await fixture();
@@ -97,5 +188,5 @@ test("trigger pagination follows Buildkite cursors, not page numbers", async (t)
     assert.ok(url.endsWith("?per_page=100"));
     return Response.json({ items: [1], links: { next } });
   });
-  assert.deepEqual(await buildkite("demo")(path), { items: [1, 2] });
+  assert.deepEqual(await buildkite("test")(path), { items: [1, 2] });
 });

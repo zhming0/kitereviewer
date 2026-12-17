@@ -8,9 +8,13 @@ export function supportsClaude(version: string) {
 export function supportsInteractions(version: string) {
   return newer(version, "2026.12.17-1061221");
 }
+export function usesStepImage(version: string) {
+  return newer(version, "2026.12.17-1095336");
+}
 export const defaults = {
   name: "",
   cluster: "",
+  queue: "",
   model: "gpt-5.4-mini",
   policy: "",
   requested: "",
@@ -41,6 +45,7 @@ export function newer(latest: string, current: string) {
   );
 }
 export const repository = /^[a-zA-Z0-9_\-]+\/(?!\.{1,2}$)[\w.\-]+$/;
+export const queueKey = /^[a-zA-Z0-9][\w.:\-]{0,99}$/;
 export const requestedReviewer =
   /^(?=[a-zA-Z0-9\-]{1,39}(?:\/|$))[a-zA-Z0-9](?:-?[a-zA-Z0-9])*(?:\/[a-zA-Z0-9][\w\-]{0,99})?$/;
 export function supportsTrust(version: string) {
@@ -61,6 +66,8 @@ export function validate(s: Settings, version: string) {
     typeof s.approve !== "boolean"
   )
     throw Error("Check reviewer name, cluster, model and policy repository.");
+  if (typeof s.queue !== "string" || (s.queue && !queueKey.test(s.queue)))
+    throw Error("Enter a valid Buildkite queue key or leave it blank.");
   if (
     typeof s.requested !== "string" ||
     (s.requested && !requestedReviewer.test(s.requested))

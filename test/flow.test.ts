@@ -3,10 +3,16 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { parse } from "yaml";
 import { begin, changeRuntime, discover, type Api } from "../web/pipelines.ts";
-import { diff } from "../web/demo.ts";
 import { defaults } from "../shared/settings.ts";
 import { builtInPolicy } from "../shared/policy.ts";
 import { route, review } from "../runtime/review.ts";
+
+const diff = `diff --git a/cart.ts b/cart.ts
+--- a/cart.ts
++++ b/cart.ts
+@@ -3 +3 @@
+-  return subtotal >= 50 ? 0 : 5;
++  return subtotal > 50 ? 0 : 5;`;
 
 const sample = {
   action: "opened",
@@ -49,7 +55,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
     "org",
     { ...defaults, name: "Scout", cluster: "blue" },
     "https://example.org/kitereviewer/",
-    "2026.12.18-1100000",
+    "2026.12.17-1095336",
   );
   assert.equal(triggers[0].enabled, false);
   assert.deepEqual(setup.manifest.default_events, [
@@ -130,12 +136,11 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   );
   assert.deepEqual(await get(), edited);
   await changeRuntime(api, "org", edited, "upgrade", latest);
-  for (const p of [worker, hook])
-    assert.ok(
-      parse(p.configuration).steps[0].command.includes(
-        `ghcr.io/zhming0/kitereviewer:${latest} `,
-      ),
-    );
+  for (const p of [worker, hook]) {
+    const step = parse(p.configuration).steps[0];
+    assert.equal(step.image, `ghcr.io/zhming0/kitereviewer:${latest}`);
+    assert.doesNotMatch(step.command, /docker/);
+  }
   const upgraded = await get();
   assert.equal(upgraded.previous, edited.version);
   await assert.rejects(
@@ -151,6 +156,9 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   assert.equal(restored.model, "gpt-4.1");
   assert.equal(restored.everyone, true);
   for (const p of [worker, hook]) {
+    const step = parse(p.configuration).steps[0];
+    assert.equal(step.image, undefined);
+    assert.match(step.command, /docker run/);
     p.configuration = p.configuration
       .replace(restored.version, "2026.12.17-1045358")
       .replace("-e BUILDKITE_BUILD_URL -e BUILDKITE_JOB_ID ", "")
@@ -177,7 +185,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   );
   assert.equal((await get()).everyone, false);
   assert.equal(parse(worker.configuration).env.KR_EVERYONE, "false");
-  assert.match(parse(worker.configuration).steps[0].command, /-e KR_EVERYONE /);
+  assert.equal(parse(worker.configuration).steps[0].command, "node /app/runtime/index.ts review");
   assert.match(worker.configuration, /# maintained by the user/);
   worker.configuration = worker.configuration.replace(
     'KR_VERSION: "1"',

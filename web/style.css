@@ -13,7 +13,6 @@ body {
 }
 header,
 .brand,
-.badge,
 .bar,
 .org,
 button,
@@ -22,7 +21,6 @@ li span,
 footer,
 .row,
 .toggle,
-.pr b,
 .note {
   display: flex;
   align-items: center;
@@ -44,16 +42,6 @@ header {
   letter-spacing: -0.9px;
   font-weight: 740;
 }
-.badge {
-  border-radius: 24px;
-  color: #5840bc;
-  background: #f0edff;
-  padding: 6px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  gap: 6px;
-}
-.live,
 [role="alert"] {
   background: #fff0df;
   color: #913b00;
@@ -266,14 +254,6 @@ footer:empty {
 .connect {
   margin-top: 32px;
 }
-.try {
-  margin-top: 14px;
-  color: var(--purple);
-  padding: 10px 0;
-}
-header .badge {
-  margin-left: auto;
-}
 button {
   cursor: pointer;
   color: white;
@@ -306,13 +286,11 @@ button:disabled {
 }
 .row,
 .item,
-.pr,
 .note,
 [role="alert"] {
   width: 100%;
 }
-.item,
-.pr {
+.item {
   border: 1px solid var(--border);
   background: #fcfcff;
   border-radius: 12px;
@@ -424,13 +402,6 @@ s {
 .note svg {
   flex-shrink: 0;
 }
-pre {
-  white-space: pre-wrap;
-  font-size: 13px;
-  background: #ecebf6;
-  border-radius: 6px;
-  padding: 12px;
-}
 @media (max-width: 760px) {
   header {
     height: 60px;
@@ -438,20 +409,12 @@ pre {
   .brand {
     font-size: 17px;
   }
-  .badge {
-    font-size: 12px;
-    padding: 5px 7px;
-    white-space: nowrap;
-  }
   header {
     padding: 0 3vw;
     gap: 4px;
   }
   header button {
     white-space: nowrap;
-  }
-  .badge svg {
-    display: none;
   }
   section {
     display: block;

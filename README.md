@@ -1,6 +1,6 @@
 # KiteReviewer
 
-**[Open KiteReviewer](https://zhming0.github.io/kitereviewer/)** to create and manage your GitHub review bot. Try the two-minute demo in your browser.
+**[Open KiteReviewer](https://mingplusplus.com/kitereviewer/)** to create and manage your GitHub review bot.
 
 <p align="center">
   <img src="docs/review-rules.png" width="780" alt="KiteReviewer review rules: choose a model, connect a shared policy repository, and configure reviews and approvals.">
@@ -10,17 +10,9 @@ Once installed, GitHub sends pull requests directly to Buildkite for review. You
 
 ## Prerequisites
 
-For the demo, you only need a modern browser. No accounts, downloads or API keys required.
-
-For [live setup](#live-setup-is-experimental), you also need:
-
 - Permission to register a GitHub App and install it on the repositories you want reviewed.
-- A trusted Buildkite cluster with a default queue, recent agents supporting `checkout.skip`, Docker, Bash and Buildkite Secrets.
+- A trusted Buildkite cluster with a Linux queue supporting step `image`, `checkout.skip` and Buildkite Secrets, such as Buildkite hosted Linux. Enter an existing queue key for both jobs or leave it blank for the cluster default. When upgrading from `2026.12.17-1095336` or earlier, check the queue first: Docker alone on a self-hosted agent is no longer enough. Rolling back restores `docker run`.
 - A Buildkite account with permission to manage pipelines, triggers and secrets, and an organization with OpenAI or Anthropic enabled in Buildkite Model Providers.
-
-## Try it
-
-Choose **Try the demo** in the [wizard](https://zhming0.github.io/kitereviewer/). Name your reviewer, accept the defaults, confirm and click **Run sample PR**. The demo shows a simulated review without contacting Buildkite, GitHub APIs or a model provider. Choose **View reviewers** to edit your reviewer or try upgrading Scout, an example installation. Reload to reset the demo.
 
 ## Live setup is experimental
 
@@ -69,7 +61,7 @@ Choose **How to remove** on the reviewer. Keep the instructions open while you u
 
 ## Publish a release
 
-From a checkout with Node.js 22.19 or newer, run `npm ci` and `npm start` for development. Use the demo locally. Live OAuth requires a public client with the exact HTTPS redirect URL `https://zhming0.github.io/kitereviewer/`. Only host trusted sites on this origin because browser access permissions cover all paths.
+From a checkout with Node.js 22.19 or newer, run `npm ci` and `npm start` for development. Live OAuth requires a public client with the exact HTTPS redirect URL `https://mingplusplus.com/kitereviewer/`. Only host trusted sites on this origin because browser access permissions cover all paths.
 
 Buildkite checks types, runs tests, builds the static site in `dist/` and smoke-tests the container. On `main`, unblock **Release** to publish the Linux amd64 and arm64 runtime to `ghcr.io/zhming0/kitereviewer`, push the tested site to `gh-pages` and create a GitHub release. The release jobs need a `GITHUB_TOKEN` cluster secret with package write and repository contents write access. Set Pages to deploy from the root of `gh-pages`. The branch contains generated files only. Installed reviewers never follow `latest` automatically.
 

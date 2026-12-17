@@ -31,7 +31,7 @@ pages -c user.name=KiteReviewer -c user.email=kitereviewer@users.noreply.github.
 pages push origin gh-pages
 
 jq -n --arg tag "$version" --arg commit "$commit" --arg body \
-  "[Open KiteReviewer](https://zhming0.github.io/kitereviewer/) in your browser. Choose **Connect with Buildkite** or **Try the demo**. No download required.
+  "[Open KiteReviewer](https://mingplusplus.com/kitereviewer/) in your browser and choose **Connect with Buildkite**. No download required.
 
 Runtime image: \`ghcr.io/$repo:$version\`" \
   '{tag_name: $tag, name: $tag, target_commitish: $commit, body: $body, generate_release_notes: true}' |

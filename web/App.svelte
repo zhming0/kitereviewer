@@ -11,18 +11,14 @@
     type Api,
   } from "./pipelines.ts";
   import { register, returnToWizard } from "./registration.ts";
-  import { demoApi, diff } from "./demo.ts";
   import {
     ArrowRight,
     ArrowLeft,
     Check,
-    FlaskConical,
     Plus,
     Settings2,
-    GitPullRequest,
     Building2,
     ChevronsUpDown,
-    Play,
     ShieldCheck,
     Box,
   } from "@lucide/svelte";
@@ -31,12 +27,14 @@
     calver,
     modelId,
     provider,
+    queueKey,
     supportsClaude,
     image,
     newer,
     requestedReviewer,
     supportsInteractions,
     supportsTrust,
+    usesStepImage,
     repository,
     type Reviewer,
     type Settings,
@@ -59,8 +57,7 @@
   const callback = new URL("./", location.href).href;
   let api: Api;
   let pending: Awaited<ReturnType<typeof begin>> | undefined;
-  let demo = false,
-    returning = false,
+  let returning = false,
     install = "",
     step = 0,
     error = "",
@@ -70,9 +67,9 @@
     org = (event.target as HTMLSelectElement).value;
     void run(load);
   }
-  let result = false;
   const steps = ["Workspace", "Review rules", "Confirm"];
   const rows = {
+    queue: "Cluster queue",
     model: "Review model",
     policy: "Shared policy",
     requested: "Also review requests for",
@@ -80,8 +77,12 @@
     updates: "Review new commits",
     approve: "Allow approvals",
   };
-  const display = (value: string | boolean) =>
-    typeof value === "boolean" ? (value ? "Yes" : "No") : value || "None";
+  const display = (key: keyof typeof rows, value: string | boolean) =>
+    typeof value === "boolean"
+      ? value
+        ? "Yes"
+        : "No"
+      : value || (key === "queue" ? "Cluster default" : "None");
   $: changes = (Object.keys(rows) as (keyof typeof rows)[]).filter(
     (k) => !original || original[k] !== settings[k],
   );
@@ -113,7 +114,6 @@
       ? { ...existing }
       : { ...defaults, cluster: clusters[0]?.id ?? "" };
     step = existing ? 2 : 1;
-    result = false;
     install = "";
     error = "";
   }
@@ -130,26 +130,21 @@
   }
   async function init() {
     const params = new URLSearchParams(location.search);
-    if (!demo) {
-      if (!params.has("code") && !params.has("error")) return;
-      history.replaceState(null, "", callback);
-      const state = params.get("state");
-      const code = params.get("code");
-      if (state?.startsWith("github-") && code) {
-        returning = true;
-        returnToWizard(state, code);
-        return;
-      }
-      api = buildkite(await exchange(params, callback));
-      const tag =
-        document.querySelector<HTMLMetaElement>(
-          'meta[name="kitereviewer-runtime"]',
-        )?.content ?? "";
-      latest = calver.test(tag) ? tag : "";
-    } else {
-      api = demoApi();
-      latest = "2026.12.18-1093000";
+    if (!params.has("code") && !params.has("error")) return;
+    history.replaceState(null, "", callback);
+    const state = params.get("state");
+    const code = params.get("code");
+    if (state?.startsWith("github-") && code) {
+      returning = true;
+      returnToWizard(state, code);
+      return;
     }
+    api = buildkite(await exchange(params, callback));
+    const tag =
+      document.querySelector<HTMLMetaElement>(
+        'meta[name="kitereviewer-runtime"]',
+      )?.content ?? "";
+    latest = calver.test(tag) ? tag : "";
     orgs = await api("");
     org = orgs[0]?.slug;
     if (!org)
@@ -157,7 +152,6 @@
         "No accessible Buildkite organizations. Check your organization access, then reload.",
       );
     await load();
-    if (demo) start();
   }
   onMount(() => void run(init));
   async function connect() {
@@ -186,15 +180,7 @@
     if (original) {
       await discover(api, org, { ...original, ...settings });
     } else {
-      const setup = await begin(api, org, settings, callback, latest);
-      if (demo)
-        await setup.finish({
-          id: 1,
-          slug: "demo",
-          pem: "simulated",
-          webhook_secret: "simulated",
-        });
-      else pending = setup;
+      pending = await begin(api, org, settings, callback, latest);
     }
     step = 4;
   }
@@ -203,6 +189,26 @@
     pending = undefined;
   }
 </script>
+
+{#snippet queueField()}
+  <label>
+    Cluster queue <i>Optional</i>
+    <input
+      placeholder="Cluster default"
+      pattern={queueKey.source}
+      maxlength="100"
+      title="Enter a queue key starting with a letter or number. Use letters, numbers, periods, hyphens, underscores or colons."
+      spellcheck="false"
+      autocapitalize="none"
+      bind:value={settings.queue}
+    />
+  </label>
+  <em>
+    Enter a queue key for both the webhook and review jobs. Leave blank to use
+    the cluster’s default queue. New runtimes require a queue that supports
+    step images, such as Buildkite hosted Linux.
+  </em>
+{/snippet}
 
 {#snippet policyDetails()}
   <details class="policy">
@@ -219,11 +225,11 @@
       The image contains this policy and no bundled skills. The reviewer reads
       guidance as text. It does not run scripts from the repository.
     </p>
-    <h3>What {provider(settings.model)} receives</h3>
+    <h3>What your model provider receives</h3>
     <p>
-      The model receives the diff, these instructions and up to 24,000
-      characters of the bot’s previous reviews on this PR. It also receives
-      guidance from the default branches, in this order:
+      Buildkite sends {selectedProvider} the diff, these instructions and up to 24,000
+      characters of the bot’s previous reviews on this PR. It also sends guidance
+      from the default branches, in this order:
     </p>
     {#if settings.policy}
       <p>
@@ -249,8 +255,7 @@
       separate signing secret. Builds receive webhook data, including comment
       text. GitHub stores reviews and Checks with links to Buildkite jobs.
     </p>
-    {#if demo}<p>In this demo, nothing leaves the tab.</p>
-    {:else if latest}<a
+    {#if latest}<a
         href={`https://github.com/zhming0/kitereviewer/tree/${latest}/runtime`}
         target="_blank"
         rel="noreferrer"
@@ -280,16 +285,12 @@
 {/snippet}
 <header>
   <div class="brand">{@render kite()}KiteReviewer</div>
-  {#if org}<span class="badge" class:live={!demo}>
-      {#if demo}<FlaskConical size={15} />Demo mode{:else}<ShieldCheck
-          size={15}
-        />Live mode{/if}
-    </span><button
+  {#if org}<button
       class="plain"
       disabled={busy}
       onclick={() => location.reload()}
     >
-      {demo ? "Exit demo" : "Sign out"}
+      Sign out
     </button>{/if}
 </header>
 <main>
@@ -433,17 +434,6 @@
             <button type="button" class="connect" onclick={() => run(connect)}>
               Connect with Buildkite <ArrowRight size={17} />
             </button>
-            <button
-              type="button"
-              class="plain try"
-              onclick={() => {
-                demo = true;
-                run(init);
-              }}
-            >
-              <FlaskConical size={16} /> Try the demo
-            </button>
-            <em>No account or installation required for the demo.</em>
           {/if}
         {:else if step === 0}
           <h1>Reviewers</h1>
@@ -520,35 +510,40 @@
               bind:value={settings.name}
             />
           </label>
-          {#if !demo}<label>
-              GitHub organization <i>Blank for personal account</i><input
-                placeholder="Organization login"
-                pattern="[a-zA-Z0-9\-]+"
-                bind:value={owner}
-              />
-            </label>{/if}
+          <label>
+            GitHub organization <i>Blank for personal account</i><input
+              placeholder="Organization login"
+              pattern="[a-zA-Z0-9\-]+"
+              bind:value={owner}
+            />
+          </label>
           <label>
             Buildkite organization<select value={org} onchange={switchOrg}>
               {#each orgs as o}<option value={o.slug}>{o.name}</option>{/each}
             </select>
           </label>
           <label>
-            Cluster<select required bind:value={settings.cluster}>
+            Cluster<select
+              required
+              bind:value={settings.cluster}
+              onchange={() => (settings.queue = "")}
+            >
               {#each clusters as c}<option value={c.id}>{c.name}</option>{/each}
             </select>
           </label>
           {#if !clusters.length}<p role="alert">
               No accessible clusters in this organization.
-            </p>{/if}
+            </p>{:else}{@render queueField()}{/if}
         {:else if step === 2}
           <h1>{original ? `Edit ${original.name}` : "Review rules"}</h1>
           <p>
             Review non-draft pull requests when opened, reopened or marked
             ready.
           </p>
+          {#if original}{@render queueField()}{/if}
           <div class="model-fields">
             <label>
-              Buildkite provider
+              Model provider
               <select
                 value={selectedProvider}
                 onchange={(e) => {
@@ -604,8 +599,7 @@
               Upgrade the reviewer to use Anthropic.
             </em>
           {:else}<em>
-              The pi-ai catalog includes models your organization may not have
-              enabled.
+              Choose a model your organization has enabled in Buildkite.
             </em>{/if}
           <label>
             Shared policy repository <i>Optional</i><input
@@ -671,17 +665,10 @@
           </label>
         {:else if step === 5 && original}
           <h1>How to remove {original.name}</h1>
-          {#if demo}
-            <p>
-              This example shows the steps for a live reviewer. Exit the demo to
-              clear all simulated reviewers.
-            </p>
-          {:else}
-            <p>
-              Nothing changes here. Keep this page open while you remove the
-              reviewer in GitHub and Buildkite.
-            </p>
-          {/if}
+          <p>
+            Nothing changes here. Keep this page open while you remove the
+            reviewer in GitHub and Buildkite.
+          </p>
           <h3>1. Stop new reviews</h3>
           <p>
             Uninstall GitHub App {original.name} (ID {original.appId}) from the
@@ -728,6 +715,13 @@
               ? "New release"
               : "Previous release"}<strong>{target}</strong>
           </div>
+          {#if usesStepImage(target) !== usesStepImage(original.version)}
+            <p>
+              {usesStepImage(target)
+                ? "Both jobs now use step images. Check that your queue supports them, for example on Buildkite hosted Linux."
+                : "Both jobs will need Docker on the agent again."}
+            </p>
+          {/if}
           {#if !supportsTrust(target)}
             <p role="alert">
               This version removes contributor checks. It can review and approve
@@ -781,16 +775,16 @@
               − {image(original.version)}
             </code><code>+ {image(target)}</code>
           </details>
-          {#if !demo && !target.startsWith("0.")}<a
+          {#if !target.startsWith("0.")}<a
               href="https://github.com/users/zhming0/packages/container/kitereviewer/versions"
               target="_blank"
               rel="noreferrer"
             >
               Published images ↗
             </a>{/if}
-          {#if !demo}<p>
-              Confirm your agents can pull the target image before continuing.
-            </p>{/if}
+          <p>
+            Confirm your agents can pull the target image before continuing.
+          </p>
         {:else if step === 3}
           <h1>{original ? "Confirm changes" : "Confirm setup"}</h1>
           <p>
@@ -799,8 +793,8 @@
           </p>
           {#each changes as k}<div class="row">
               {rows[k]}<strong>
-                {#if original}<s>{display(original[k])}</s> →
-                {/if}{display(settings[k])}
+                {#if original}<s>{display(k, original[k])}</s> →
+                {/if}{display(k, settings[k])}
               </strong>
             </div>{/each}
           {#if !changes.length}<p>No changes to save.</p>{/if}
@@ -812,25 +806,21 @@
           {:else}<div class="note">
               <ShieldCheck size={19} />
               <div>
-                <b>
-                  {demo ? "Simulated setup" : "Resources and permissions"}
-                </b><br />Two Buildkite pipelines, a signed GitHub trigger and
-                one secret for the GitHub App private key. The GitHub App reads
-                contents and issues, writes pull request reviews and Checks, and
-                receives PR, issue comment and Check run events. {demo
-                  ? "Sample repository: northstar/store."
-                  : "Register the App and select repositories on GitHub. Keep this tab open until installation."}
+                <b>Resources and permissions</b><br />Two Buildkite pipelines, a
+                signed GitHub trigger and one secret for the GitHub App private
+                key. The GitHub App reads contents and issues, writes pull
+                request reviews and Checks, and receives PR, issue comment and
+                Check run events. Register the App and select repositories on
+                GitHub. Keep this tab open until installation.
               </div>
-            </div>{/if}
-          {#if !demo}{#if !original}<p>
-                GitHub owner: {owner || "Personal account"}
-              </p>{/if}
-            <p>
-              Enable {provider(settings.model)} in Buildkite Model Providers. {provider(
-                settings.model,
-              )} receives diffs, prior bot reviews and guidance. Builds and requests
-              may incur charges.
-            </p>{/if}
+            </div>
+            <p>GitHub owner: {owner || "Personal account"}</p>{/if}
+          <p>
+            Enable {provider(settings.model)} in Buildkite Model Providers. {provider(
+              settings.model,
+            )} receives diffs, prior bot reviews and guidance. Builds and requests
+            may incur charges.
+          </p>
         {:else if pending}
           <h1>Register {settings.name} on GitHub</h1>
           <p>
@@ -874,24 +864,6 @@
               ? "Approvals enabled"
               : "Comments only"}
           </p>
-          {#if demo}
-            <div class="pr">
-              <b><GitPullRequest size={17} /> northstar/store #42</b>
-              <p>Update the free shipping threshold</p>
-              {#if result}<pre>{diff.split("\n").slice(-2).join("\n")}</pre>
-                {#if interactions}<b>
-                    <Check size={17} /> KiteReviewer review · Completed
-                  </b>{/if}
-                <b>{settings.name} commented</b>
-                <p>
-                  cart.ts:3 · A $50 cart now pays $5 shipping. Keep &gt;= so
-                  orders at the free shipping threshold still qualify.
-                </p>
-              {:else}<button type="button" onclick={() => (result = true)}>
-                  <Play size={15} />Run sample PR
-                </button>{/if}
-            </div>
-          {/if}
         {/if}
         {#if error}<p role="alert">{error}</p>{/if}
         {#if busy && !pending}<p role="status">Working…</p>{/if}
@@ -931,9 +903,7 @@
                 : step === 3
                   ? original
                     ? "Save changes"
-                    : demo
-                      ? "Create reviewer"
-                      : "Create pipelines"
+                    : "Create pipelines"
                   : "Continue"}<ArrowRight size={17} />
             </button>
           {/if}
@@ -941,11 +911,11 @@
       </fieldset>
     </form>
   </section>
-  <div class="caption">
-    {!org
-      ? "Sign-in ends when you reload, close the tab or your session expires."
-      : demo
-        ? "GitHub, Buildkite and model responses are simulated. Reload to reset the demo."
-        : "Live services · Changes are saved in Buildkite."}
-  </div>
+  {#if !returning}
+    <div class="caption">
+      {org
+        ? "Changes are saved in Buildkite."
+        : "Reloading or closing this tab signs you out of KiteReviewer. Installed reviewers keep running."}
+    </div>
+  {/if}
 </main>

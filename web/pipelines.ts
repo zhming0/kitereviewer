@@ -1,9 +1,10 @@
-import { parseDocument, stringify } from "yaml";
+import { isMap, parseDocument, stringify } from "yaml";
 import {
   image,
   newer,
   supportsInteractions,
   supportsTrust,
+  usesStepImage,
   validate,
   type Settings,
   type Reviewer,
@@ -113,6 +114,8 @@ function pipeline(
           {
             key: role,
             label: review ? "Review pull request" : "Route GitHub event",
+            agents: s.queue ? { queue: s.queue } : undefined,
+            image: usesStepImage(version) ? image(version) : undefined,
             command,
             secrets,
           },
@@ -124,6 +127,10 @@ function pipeline(
 }
 
 function runtimeCommand(role: Role, version: string) {
+  if (usesStepImage(version))
+    return role === "review"
+      ? "node /app/runtime/index.ts review"
+      : "set -eo pipefail\nbuildkite-agent meta-data get buildkite:webhook | node /app/runtime/index.ts webhook | buildkite-agent pipeline upload --no-interpolation";
   const interactions = supportsInteractions(version);
   const auth =
     version === "0.1.0"
@@ -242,21 +249,30 @@ function read(pair: Pipeline[], id: string) {
     const { env, steps, checkout } = doc.toJS();
     const index = steps.findIndex((step: { key: string }) => step.key === role);
     const step = steps[index];
-    const version: string = step?.command?.match(
-      /kitereviewer:([\d.-]+) /,
+    const version: string = (step?.image ?? step?.command)?.match(
+      /kitereviewer:([\d.-]+)(?: |$)/,
     )?.[1];
     if (
       doc.errors.length ||
       env.KR_VERSION !== "1" ||
       checkout?.skip !== true ||
       !version ||
+      step.image !== (usesStepImage(version) ? image(version) : undefined) ||
       step.command !== runtimeCommand(role, version) ||
       (role === "review" &&
         version === "0.1.0" &&
         step.secrets?.KR_OPENAI !== `KR_${id.toUpperCase()}_OPENAI`)
     )
       throw Error("Unknown format");
-    return { p, doc, env, role, version, index };
+    return {
+      p,
+      doc,
+      env,
+      role,
+      version,
+      index,
+      queue: step.agents?.queue ?? "",
+    };
   });
   const [r, h] = docs.map((d) => d.env);
   if (
@@ -269,10 +285,12 @@ function read(pair: Pipeline[], id: string) {
   const previous: string | undefined = r.KR_PREVIOUS_RUNTIME;
   if (docs[1].version !== version || previous !== h.KR_PREVIOUS_RUNTIME)
     throw Error("Mismatched versions");
+  if (docs[0].queue !== docs[1].queue) throw Error("Mismatched queues");
   if (previous !== undefined) image(previous);
   const settings = {
     name: r.KR_NAME,
     cluster: pair[0].cluster_id,
+    queue: docs[0].queue,
     model: r.KR_MODEL,
     policy: r.KR_POLICY,
     requested: h.KR_REQUESTED ?? "",
@@ -319,6 +337,8 @@ export async function changeRuntime(
   for (const { doc, role, index } of docs) {
     const path = ["steps", index];
     doc.setIn([...path, "command"], runtimeCommand(role, target));
+    if (usesStepImage(target)) doc.setIn([...path, "image"], image(target));
+    else doc.deleteIn([...path, "image"]);
     if (action === "upgrade")
       doc.setIn(["env", "KR_PREVIOUS_RUNTIME"], reviewer.version);
     else doc.deleteIn(["env", "KR_PREVIOUS_RUNTIME"]);
@@ -333,16 +353,7 @@ export async function changeRuntime(
       doc.setIn(["env", "KR_REQUESTED"], reviewer.requested);
     else doc.deleteIn(["env", "KR_REQUESTED"]);
   }
-  const writes = docs.map(({ p, doc }) => {
-    const path = `${root}/${p.slug}`;
-    return {
-      trigger: false,
-      before: p.configuration,
-      after: doc.toString({ lineWidth: 0 }),
-      read: async () => (await api(path)).configuration,
-      patch: (configuration: string) => api(path, "PATCH", { configuration }),
-    };
-  });
+  const writes = pipelineWrites(api, root, docs);
   let warning: string | undefined;
   if (supportsInteractions(reviewer.version) !== supportsInteractions(target)) {
     const triggers = `${root}/${docs[1].p.slug}/triggers`;
@@ -376,6 +387,28 @@ export async function changeRuntime(
   }
   // Expand the filter last on upgrade and narrow it first on rollback.
   if (action === "rollback") writes.reverse();
+  return (await applyWrites(writes)) ?? warning;
+}
+
+function pipelineWrites(
+  api: Api,
+  root: string,
+  docs: ReturnType<typeof read>["docs"],
+) {
+  return docs.map(({ p, doc }) => {
+    const path = `${root}/${p.slug}`;
+    return {
+      trigger: false,
+      before: p.configuration,
+      after: doc.toString({ lineWidth: 0 }),
+      read: async () => (await api(path)).configuration,
+      patch: (configuration: string) => api(path, "PATCH", { configuration }),
+    };
+  });
+}
+
+async function applyWrites(writes: ReturnType<typeof pipelineWrites>) {
+  let warning: string | undefined;
   const applied = [];
   for (const write of writes) {
     try {
@@ -439,16 +472,22 @@ export async function discover(api: Api, org: string, edit?: Reviewer) {
         edit.cluster !== reviewer.cluster
       )
         throw Error("Settings changed. Reload before editing.");
-      for (const { doc, p, role, env } of docs) {
+      const changed = docs.filter(({ doc, role, env, index }) => {
         const changes = Object.entries(
           managed(edit, role, reviewer.version),
         ).filter(([k, v]) => env[k] !== v);
-        if (!changes.length) continue;
         for (const [k, v] of changes) doc.setIn(["env", k], v);
-        await api(`${root}/${p.slug}`, "PATCH", {
-          configuration: doc.toString({ lineWidth: 0 }),
-        });
-      }
+        if (edit.queue === reviewer.queue) return changes.length > 0;
+        const agents = ["steps", index, "agents"];
+        if (edit.queue) doc.setIn([...agents, "queue"], edit.queue);
+        else {
+          doc.deleteIn([...agents, "queue"]);
+          const remaining = doc.getIn(agents);
+          if (isMap(remaining) && !remaining.items.length) doc.deleteIn(agents);
+        }
+        return true;
+      });
+      await applyWrites(pipelineWrites(api, root, changed));
       return;
     }
   }
