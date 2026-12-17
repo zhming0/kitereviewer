@@ -4,7 +4,7 @@ One local command should create a reviewer or edit one that already exists. Once
 
 ## First review
 
-The Node.js CLI opens a local Svelte and Vite wizard. The user selects a Buildkite organization and cluster, names the reviewer, and chooses a model. A shared policy repository is optional. A preview shows the resources and permissions before the user commits to creating anything.
+The standalone CLI serves the embedded Svelte wizard on loopback and opens it in a browser. The user selects a Buildkite organization and cluster, names the reviewer, and chooses a model. A shared policy repository is optional. A preview shows the resources and permissions before the user commits to creating anything.
 
 The installer creates a webhook pipeline and a review pipeline through the [Pipelines API](https://buildkite.com/docs/apis/rest-api/pipelines). It creates a disabled [GitHub pipeline trigger](https://buildkite.com/docs/apis/rest-api/pipeline-triggers) so the [GitHub App manifest](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) can include the destination URL. The user confirms registration and installs the App on selected repositories. The installer configures signature verification using GitHub’s generated secret before enabling the trigger.
 

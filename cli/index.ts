@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
-import { build } from "vite";
-import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import open from "open";
 import { begin, buildkite, changeRuntime, discover } from "./pipelines.ts";
 import { latestRelease } from "./releases.ts";
@@ -11,8 +11,8 @@ import { demoApi, simulate } from "./demo.ts";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log(`KiteReviewer | GitHub pull request reviews on Buildkite
- npm run demo                 Simulate all services locally (default)
- npm start -- --live          Use KITEREVIEWER_BUILDKITE_TOKEN and Buildkite Model Providers
+ kitereviewer --demo          Simulate all services locally (default)
+ kitereviewer --live          Use KITEREVIEWER_BUILDKITE_TOKEN and Buildkite Model Providers
  Add --no-open to print the URL without opening a browser.`);
   process.exit();
 }
@@ -27,20 +27,19 @@ if (!demo && !process.env.KITEREVIEWER_BUILDKITE_TOKEN)
 const api = demo
   ? demoApi(".demo.json")
   : buildkite(process.env.KITEREVIEWER_BUILDKITE_TOKEN!);
-const files = new Map<string, string | Uint8Array>();
-const output = await build({
-  root: "web",
-  plugins: [svelte()],
-  logLevel: "error",
-  build: { write: false },
-});
-for (const bundle of [output].flat()) {
-  if (!("output" in bundle)) continue;
-  for (const asset of bundle.output)
-    files.set(
-      "/" + asset.fileName,
-      asset.type === "chunk" ? asset.code : asset.source,
-    );
+// Bun mounts --asset=cli/dist beside the compiled entry point.
+const root = join(import.meta.dirname, "dist");
+const files = new Map<string, Buffer>();
+for (const entry of readdirSync(root, {
+  recursive: true,
+  withFileTypes: true,
+})) {
+  if (!entry.isFile()) continue;
+  const path = join(entry.parentPath, entry.name);
+  files.set(
+    "/" + relative(root, path).replaceAll("\\", "/"),
+    readFileSync(path),
+  );
 }
 const latest = demo
   ? "2026.12.17-1093000"

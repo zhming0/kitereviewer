@@ -4,13 +4,16 @@ Create and edit GitHub pull request reviewers from a local browser wizard. After
 
 ## Try it without accounts
 
-Use Node.js 22.18 or newer. From this checkout, run:
+Download `kitereviewer-<os>-<arch>` from [GitHub Releases](https://github.com/zhming0/kitereviewer/releases/latest). Choose `darwin` for macOS or `linux` for Linux with glibc, then `arm64` for Apple silicon or ARM64, or `x64` for Intel or AMD. Rename the file to `kitereviewer` and run it in a writable directory:
 
 ```sh
-npm ci && npm run demo
+chmod +x kitereviewer
+./kitereviewer --demo
 ```
 
-Name your reviewer, accept the defaults, confirm and click **Run sample PR**. Stop with Ctrl+C. Run `npm run demo` again, click **Edit**, change the model, check the before/after preview and save. Run the sample again to see the shipping threshold comment. Add `-- --no-open` to use the printed URL instead of launching a browser.
+The private release page requires repository read access. Once you have the binary, you don't need that access, a checkout, npm, Node.js or Bun. The macOS builds are not notarized and Gatekeeper may block them.
+
+Name your reviewer, accept the defaults, confirm and click **Run sample PR**. Stop with Ctrl+C. Run `./kitereviewer` again, click **Edit**, change the model, check the before/after preview and save. Run the sample again to see the shipping threshold comment. Add `--no-open` to use the printed URL instead of launching a browser.
 
 Demo mode simulates Buildkite, GitHub and OpenAI locally. It saves only simulated pipelines in `.demo.json` in this directory. Delete that file while stopped to reset. The sample routes a fixture through the saved configuration and real review code with a generated in-memory signing key and a fixed model reply. It never submits a GitHub review. `npm start` also defaults to demo mode.
 
@@ -22,7 +25,7 @@ Ask an organization admin to enable [OpenAI in Buildkite Model Providers](https:
 
 1. Use a trusted Buildkite cluster with a default queue, recent agents supporting `checkout.skip`, Buildkite Secrets, Bash and Docker. The wizard checks [public GHCR tags](https://github.com/users/zhming0/packages/container/kitereviewer/versions) anonymously and pins the newest dated image. Neither discovery nor image pulls require the GitHub CLI, a registry login or access to the source repository. The pipelines use a placeholder Git URL because the API requires a repository. They skip checkout and never execute the proposed code.
 2. Supply `KITEREVIEWER_BUILDKITE_TOKEN` in the local process environment with `read_organizations`, `read_clusters`, `read_pipelines`, `write_pipelines` and, for creation, `write_secrets`. You need pipeline creation and full trigger management access. Keep the token out of the repository. The CLI does not load dotenv files.
-3. Run `npm start -- --live` on the browser's machine. Choose a unique App name, GitHub owner, Buildkite organization, cluster and model. Confirmation creates two tagged pipelines and a disabled trigger. Keep the CLI running through [GitHub App registration](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest). The callback stores only the GitHub App private key as a cluster secret limited to triggered main-branch builds of the review pipeline. It enables HMAC verification and delivery together, then redirects to GitHub to install the App. Select only repositories that may share their diffs and guidance with OpenAI.
+3. Run `./kitereviewer --live` on the browser's machine. Choose a unique App name, GitHub owner, Buildkite organization, cluster and model. Confirmation creates two tagged pipelines and a disabled trigger. Keep the CLI running through [GitHub App registration](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest). The callback stores only the GitHub App private key as a cluster secret limited to triggered main-branch builds of the review pipeline. It enables HMAC verification and delivery together, then redirects to GitHub to install the App. Select only repositories that may share their diffs and guidance with OpenAI.
 4. Open a non-draft test PR. Check for a signed delivery, a webhook build, a downstream review build and a comment on the expected commit. New commits are optional. A closed, draft or moved PR is skipped on the final check. Approvals require explicit opt-in and a clean model response. Model output can be wrong, so keep human review requirements in place.
 
 Run the same live command from any machine to edit. Discovery reads matching `kr-<id>` tags and versioned YAML settings, never secret values. Manage repository selection in GitHub and rotate credentials in Buildkite. If setup stops partway, inspect the tagged pipelines, trigger, `KR_<ID>_*` secrets and GitHub App before retrying. Creation is not transactional: disable delivery and remove incomplete resources manually. A new attempt creates a new pair. If an edit fails, reload to see which changes landed.
@@ -35,7 +38,9 @@ For local 0.1.0 and 0.2.0 images, keep the previous image on agents for rollback
 
 ## Publish a release
 
-Hosted Buildkite jobs check types, run tests and smoke-test the container. On `main`, unblock **Release** to build Linux amd64 and arm64 images. The release jobs need a `GITHUB_TOKEN` cluster secret with package write and repository contents write access. They push `ghcr.io/zhming0/kitereviewer` with `latest` and a UTC `YYYY.M.D-1HHMMSS` tag, then create a matching GitHub release at the built commit. Installed reviewers never follow `latest` automatically.
+From a checkout with Node.js 22.18 or newer, run `npm ci` and `npm run demo` for development. `npm run build` uses the pinned Bun compiler to embed the Vite output in four executables under `dist/`. Run `node test/binary.ts dist/kitereviewer-linux-x64` with the filename for your platform to test a standalone copy.
+
+Hosted Buildkite jobs check types, run tests, build the binaries and smoke-test the Linux x64 wizard and container. On `main`, unblock **Release** to build Linux amd64 and arm64 images. The release jobs need a `GITHUB_TOKEN` cluster secret with package write and repository contents write access. They push `ghcr.io/zhming0/kitereviewer` with `latest` and a UTC `YYYY.M.D-1HHMMSS` tag, then attach the four binaries from that build to a matching draft GitHub release at the built commit. The release becomes visible to repository readers after all uploads succeed. Installed reviewers never follow `latest` automatically.
 
 ## Guidance and checks
 

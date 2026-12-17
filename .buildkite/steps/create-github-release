@@ -3,16 +3,38 @@ set -euo pipefail
 
 version=$(buildkite-agent meta-data get release-version)
 commit=$(buildkite-agent meta-data get release-commit)
+repo=zhming0/kitereviewer
+releases="https://api.github.com/repos/$repo/releases"
 
-curl --fail-with-body --silent --show-error \
-  -H "Authorization: Bearer $GITHUB_TOKEN" \
+buildkite-agent artifact download 'dist/kitereviewer-*' . --step binaries
+assets=(dist/kitereviewer-{linux,darwin}-{arm64,x64})
+for asset in "${assets[@]}"; do
+  test -s "$asset"
+done
+
+github() {
+  curl --fail-with-body --silent --show-error -H "Authorization: Bearer $GITHUB_TOKEN" "$@"
+}
+
+# Keep the release hidden until every platform is downloadable.
+id=$(github \
   -H 'Content-Type: application/json' \
-  --data @- https://api.github.com/repos/zhming0/kitereviewer/releases <<EOF
+  --data @- "$releases" <<EOF | jq -er '.id'
 {
   "tag_name": "$version",
   "name": "$version",
-  "body": "Runtime image: ghcr.io/zhming0/kitereviewer:$version",
+  "body": "Runtime image: ghcr.io/$repo:$version\\n\\nDownload the wizard for Linux or macOS (darwin), rename it to kitereviewer, then run chmod +x kitereviewer and ./kitereviewer --demo.",
   "target_commitish": "$commit",
+  "draft": true,
   "generate_release_notes": true
 }
 EOF
+)
+
+for asset in "${assets[@]}"; do
+  github -H 'Content-Type: application/octet-stream' --data-binary "@$asset" \
+    "https://uploads.github.com/repos/$repo/releases/$id/assets?name=${asset##*/}" >/dev/null
+done
+
+github -X PATCH -H 'Content-Type: application/json' --data '{"draft":false}' \
+  "$releases/$id" | jq -er '.html_url'

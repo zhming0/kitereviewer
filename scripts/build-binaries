@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p dist
+for target in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+  bun build cli/index.ts --compile --target="bun-$target" --asset=cli/dist \
+    --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    --outfile="dist/kitereviewer-$target"
+done
