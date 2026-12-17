@@ -26,6 +26,7 @@ export type Settings = typeof defaults;
 export type Reviewer = Settings & {
   id: string;
   appId: string;
+  appSlug?: string;
   revision: string;
   version: string;
   previous?: string;

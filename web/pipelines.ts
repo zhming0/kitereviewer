@@ -84,14 +84,16 @@ function pipeline(
   id: string,
   role: Role,
   version: string,
-  app = "pending",
+  app?: { id: number; slug: string },
 ) {
   const review = role === "review";
   const env = {
     KR_VERSION: "1",
     KR_NAME: s.name,
     ...managed(s, role, version),
-    ...(review ? { KR_APP: app } : { KR_TARGET: `kr-${id}-review` }),
+    ...(review
+      ? { KR_APP: app ? String(app.id) : "pending", KR_APP_SLUG: app?.slug }
+      : { KR_TARGET: `kr-${id}-review` }),
   };
   const command = runtimeCommand(role, version);
   const secrets = review
@@ -219,8 +221,7 @@ export async function begin(
         policy,
       });
       await api(`${root}/${review.slug}`, "PATCH", {
-        configuration: pipeline(s, id, "review", version, String(app.id))
-          .configuration,
+        configuration: pipeline(s, id, "review", version, app).configuration,
       });
       await api(`${triggers}/${trigger.id}`, "PATCH", {
         verification: { strategy: "hmac", secret: app.webhook_secret },
@@ -306,6 +307,7 @@ function read(pair: Pipeline[], id: string) {
       ...settings,
       id,
       appId: String(r.KR_APP),
+      appSlug: r.KR_APP_SLUG,
       revision,
       version,
       previous,

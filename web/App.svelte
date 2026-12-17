@@ -186,8 +186,20 @@
   }
   async function registerApp() {
     install = await register(pending!, owner);
+    settings.id = pending!.id;
     pending = undefined;
   }
+  async function editFromGuide() {
+    const reviewer =
+      original ??
+      (await discover(api, org))!.reviewers.find((r) => r.id === settings.id);
+    if (!reviewer)
+      throw Error("Reviewer unavailable. Reload the reviewer list.");
+    start(reviewer);
+  }
+  $: appSlug = install
+    ? new URL(install).pathname.split("/")[2]
+    : original?.appSlug;
 </script>
 
 {#snippet queueField()}
@@ -205,8 +217,8 @@
   </label>
   <em>
     Enter a queue key for both the webhook and review jobs. Leave blank to use
-    the cluster’s default queue. New runtimes require a queue that supports
-    step images, such as Buildkite hosted Linux.
+    the cluster’s default queue. New runtimes require a queue that supports step
+    images, such as Buildkite hosted Linux.
   </em>
 {/snippet}
 
@@ -317,17 +329,19 @@
           ? "Get started"
           : step === 0
             ? "Workspace"
-            : step >= 5
-              ? "Remove reviewer"
-              : operation
-                ? "Runtime"
-                : original
-                  ? "Edit reviewer"
-                  : "New reviewer"}
+            : step === 6
+              ? "Customize reviewer"
+              : step === 5
+                ? "Remove reviewer"
+                : operation
+                  ? "Runtime"
+                  : original
+                    ? "Edit reviewer"
+                    : "New reviewer"}
       </small>
       {#if !org}<h2>KiteReviewer</h2>
         <p>Create and manage your GitHub review bot with Buildkite.</p>
-      {:else if step >= 5}<h2>{original?.name}</h2>
+      {:else if step >= 5}<h2>{settings.name}</h2>
         <p>
           {orgs.find((o) => o.slug === org)?.name} · {clusters.find(
             (c) => c.id === settings.cluster,
@@ -454,6 +468,17 @@
                 </span><Settings2 size={18} /> Edit
               </button>
               <div class="runtime">
+                <button
+                  class="plain"
+                  type="button"
+                  aria-label={`How to customize ${r.name}`}
+                  onclick={() => {
+                    start(r);
+                    step = 6;
+                  }}
+                >
+                  How to customize
+                </button>
                 <button
                   class="plain remove"
                   type="button"
@@ -663,6 +688,108 @@
               ? "PRs"
               : "trusted PRs"} when the model finds no issues
           </label>
+        {:else if step === 6}
+          <h1>How to customize {settings.name}</h1>
+          <div class="guide">
+            <h3>Request a review</h3>
+            {#if interactions}
+              <p>
+                With write access, comment on an eligible, non-draft PR or
+                choose <b>Re-run</b> on the <b>KiteReviewer review</b> check.
+              </p>
+              <code>@{appSlug || "your-app-slug"} review</code>
+              {#if !appSlug}
+                <p>
+                  Replace <b>your-app-slug</b> with the part after github.com/apps/
+                  in the app’s URL.
+                </p>
+              {/if}
+              <details class="policy">
+                <summary>Use GitHub’s reviewer picker</summary>
+                <p>
+                  If GitHub doesn’t list the app, grant a dedicated GitHub user
+                  or team access to the repository. In <b>Edit reviewer</b>,
+                  enter its username or org/team under
+                  <b>Also review requests for</b>.
+                </p>
+                <p>
+                  Requesting that account triggers the bot too. GitHub still
+                  notifies the account and leaves its request open.
+                </p>
+              </details>
+              {#if settings.requested}<p>
+                  Requests for <b>{settings.requested}</b> also trigger this reviewer.
+                </p>{/if}
+            {:else}
+              <p>
+                Upgrade this reviewer to enable mentions, review requests and
+                GitHub Checks.
+              </p>
+            {/if}
+            <h3>Customize one repository</h3>
+            <p>
+              Put project rules in <b>AGENTS.md</b> at the repository root. Add
+              focused checks in <b>.agents/skills/&lt;name&gt;/SKILL.md</b>.
+              Both are optional.
+            </p>
+            <details class="policy">
+              <summary>See project examples</summary>
+              <code>AGENTS.md</code>
+              <blockquote>
+                All prices in this project use integer cents. Flag calculations
+                that mix dollars and cents.
+              </blockquote>
+              <code>.agents/skills/billing/SKILL.md</code>
+              <blockquote>
+                When a payment is retried, check whether it can charge the
+                customer twice.
+              </blockquote>
+            </details>
+            <h3>Share rules across repositories</h3>
+            {#if settings.policy}
+              <p>
+                Shared policy: <a
+                  href={`https://github.com/${settings.policy}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {settings.policy} ↗
+                </a>
+              </p>
+            {:else}
+              <p>
+                No shared policy yet. In <b>Edit reviewer</b>, set
+                <b>Shared policy repository</b>
+                to <b>owner/repository</b>.
+              </p>
+            {/if}
+            <p>
+              Give the same GitHub App installation access to the shared
+              repository. It needs a root <b>policy.md</b> or reviews fail. Add
+              optional skills under <b>skills/&lt;name&gt;/SKILL.md</b>.
+            </p>
+            <details class="policy">
+              <summary>See shared examples</summary>
+              <code>policy.md</code>
+              <blockquote>
+                Flag changes that break existing API clients. Identify the
+                affected endpoint and caller.
+              </blockquote>
+              <code>skills/pagination/SKILL.md</code>
+              <blockquote>
+                Check that a page boundary cannot skip or repeat records with
+                identical timestamps.
+              </blockquote>
+            </details>
+            <h3>When changes take effect</h3>
+            <p>
+              Each review starts with built-in instructions, then reads shared
+              and project files from each repository’s <b>default branch</b>.
+              Changes apply on the next review after merging. A PR cannot change
+              its own instructions.
+            </p>
+            {@render policyDetails()}
+          </div>
         {:else if step === 5 && original}
           <h1>How to remove {original.name}</h1>
           <p>
@@ -854,16 +981,16 @@
           </a>
           <h3>Request your first review</h3>
           <p>
-            GitHub doesn’t list the app in the reviewer picker. After installation,
-            anyone with write access can post this comment on an eligible,
-            non-draft pull request:
+            GitHub doesn’t list the app in the reviewer picker. After
+            installation, anyone with write access can post this comment on an
+            eligible, non-draft pull request:
           </p>
-          <code>@{new URL(install).pathname.split("/")[2]} review</code>
+          <code>@{appSlug} review</code>
           <p>Type the full comment even if GitHub doesn’t suggest the app.</p>
           {#if settings.requested}
             <p>
-              You can also select <b>{settings.requested}</b> in the reviewer
-              picker. GitHub will notify them too.
+              You can also select <b>{settings.requested}</b> in the reviewer picker.
+              GitHub will notify them too.
             </p>
           {/if}
         {:else}
@@ -877,12 +1004,27 @@
         {#if error}<p role="alert">{error}</p>{/if}
         {#if busy && !pending}<p role="status">Working…</p>{/if}
         <footer>
-          {#if !pending && (step === 4 || step === 5)}<button
-              type="button"
-              onclick={() => run(load)}
-            >
-              View reviewers <ArrowRight size={16} />
-            </button>
+          {#if !pending && step >= 4}
+            {#if step === 6}
+              <button
+                type="button"
+                class="plain"
+                onclick={() => run(editFromGuide)}
+              >
+                Edit reviewer
+              </button>
+            {:else if install && step === 4}
+              <button type="button" class="plain" onclick={() => (step = 6)}>
+                How to customize
+              </button>
+            {/if}
+            {#if step === 6 && install}
+              <button type="button" onclick={() => (step = 4)}>
+                Back to installation
+              </button>
+            {:else}<button type="button" onclick={() => run(load)}>
+                View reviewers <ArrowRight size={16} />
+              </button>{/if}
           {:else if step > 0 && !pending}
             {#if step > 1 || reviewers.length}<button
                 class="plain"

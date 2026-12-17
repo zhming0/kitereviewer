@@ -81,7 +81,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   assert.equal((await discover(api, "org"))!.warnings.length, 1);
   await setup.finish({
     id: 19,
-    slug: "scout",
+    slug: "scout-reviews",
     pem: "private material",
     webhook_secret: "signature",
   });
@@ -106,6 +106,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   worker.configuration += "\n# maintained by the user\nnotify: []\n";
   const original = (await discover(api, "org"))!.reviewers[0];
   assert.equal(original.appId, "19");
+  assert.equal(original.appSlug, "scout-reviews");
   assert.equal(original.everyone, false);
   assert.match(step.command, /-e KR_EVERYONE /);
   await discover(api, "org", {
@@ -150,6 +151,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   await discover(api, "org", { ...upgraded, policy: "team/policies" });
   await changeRuntime(api, "org", await get(), "rollback", latest);
   const restored = await get();
+  assert.equal(restored.appSlug, "scout-reviews");
   assert.equal(restored.version, edited.version);
   assert.equal(restored.previous, undefined);
   assert.equal(restored.policy, "team/policies");

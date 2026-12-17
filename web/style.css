@@ -245,6 +245,7 @@ em {
 }
 footer {
   width: 100%;
+  flex-wrap: wrap;
   margin-top: auto;
   padding-top: 28px;
 }
@@ -317,7 +318,7 @@ button:disabled {
   color: #625d7c;
 }
 .runtime button {
-  padding: 7px 10px;
+  padding: 7px 5px;
   font-size: 13px;
 }
 .model-fields {
@@ -328,6 +329,19 @@ button:disabled {
 }
 .runtime .remove {
   margin-right: auto;
+}
+.guide {
+  width: 100%;
+}
+.guide h3 {
+  margin-top: 22px;
+}
+.guide > code {
+  padding: 10px 14px;
+  background: #f6f5ff;
+  color: #4932b6;
+  border-radius: 8px;
+  font-size: 14px;
 }
 h3 {
   margin: 12px 0 0;
@@ -368,7 +382,7 @@ code {
   overflow-wrap: anywhere;
   margin-top: 8px;
 }
-.item span {
+.edit span {
   flex: 1;
   min-width: 0;
 }
