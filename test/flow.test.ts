@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { parse } from "yaml";
-import { begin, discover, type Api } from "../cli/pipelines.ts";
+import { begin, changeRuntime, discover, type Api } from "../cli/pipelines.ts";
 import { sample, diff } from "../cli/demo.ts";
 import { defaults } from "../shared/settings.ts";
 import { route, review } from "../runtime/review.ts";
@@ -33,6 +33,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
     "org",
     { ...defaults, name: "Scout", cluster: "blue" },
     "http://localhost:5555",
+    "2026.9.8-1100000",
   );
   assert.equal(triggers[0].enabled, false);
   assert.equal(
@@ -70,6 +71,43 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   assert.equal(parse(worker.configuration).env.KR_MODEL, "gpt-4.1");
   assert.equal(parse(hook.configuration).env.KR_UPDATES, "false");
   await assert.rejects(discover(api, "org", original), /Reload/);
+  const latest = "2026.10.1-1000001";
+  const get = async () => (await discover(api, "org"))!.reviewers[0];
+  await assert.rejects(
+    changeRuntime(api, "org", original, "upgrade", latest),
+    /Reload/,
+  );
+  const edited = await get();
+  const failHook: Api = async (path, method, data) => {
+    if (method === "PATCH" && path.endsWith("-webhook")) throw Error("offline");
+    return api(path, method, data);
+  };
+  await assert.rejects(
+    changeRuntime(failHook, "org", edited, "upgrade", latest),
+    /offline/,
+  );
+  assert.deepEqual(await get(), edited);
+  await changeRuntime(api, "org", edited, "upgrade", latest);
+  for (const p of [worker, hook])
+    assert.ok(
+      parse(p.configuration).steps[0].command.includes(
+        `ghcr.io/zhming0/kitereviewer:${latest} `,
+      ),
+    );
+  const upgraded = await get();
+  assert.equal(upgraded.previous, edited.version);
+  await assert.rejects(
+    changeRuntime(api, "org", upgraded, "upgrade", edited.version),
+    /Reload/,
+  );
+  await discover(api, "org", { ...upgraded, policy: "team/policies" });
+  await changeRuntime(api, "org", await get(), "rollback", latest);
+  const restored = await get();
+  assert.equal(restored.version, edited.version);
+  assert.equal(restored.previous, undefined);
+  assert.equal(restored.policy, "team/policies");
+  assert.equal(restored.model, "gpt-4.1");
+  assert.match(worker.configuration, /# maintained by the user/);
   worker.configuration = worker.configuration.replace(
     'KR_VERSION: "1"',
     'KR_VERSION: "2"',

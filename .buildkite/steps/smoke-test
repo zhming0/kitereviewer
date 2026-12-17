@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+docker build -t kitereviewer:smoke .
+result=$(docker run --rm -i --network none kitereviewer:smoke webhook <<< '{}')
+echo "$result"
+[[ "$result" == '{"steps":[]}' ]]

@@ -8,7 +8,26 @@ export const defaults = {
   approve: false,
 };
 export type Settings = typeof defaults;
-export type Reviewer = Settings & { id: string; revision: string };
+export type Reviewer = Settings & {
+  id: string;
+  revision: string;
+  version: string;
+  previous?: string;
+};
+export const registry = "ghcr.io/zhming0/kitereviewer";
+export const calver = /^\d{4}\.([1-9]|1[0-2])\.([1-9]|[12]\d|3[01])-1\d{6}$/;
+export function image(version: string) {
+  if (version === "0.2.0" || version === "0.1.0")
+    return `kitereviewer:${version}`;
+  if (!calver.test(version)) throw Error("Unknown runtime version");
+  return `${registry}:${version}`;
+}
+export function newer(latest: string, current: string) {
+  return (
+    calver.test(latest) &&
+    latest.localeCompare(current, "en", { numeric: true }) > 0
+  );
+}
 export const repository = /^[a-zA-Z0-9_\-]+\/(?!\.{1,2}$)[\w.\-]+$/;
 export function validate(s: Settings) {
   if (

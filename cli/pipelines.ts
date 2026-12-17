@@ -1,6 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { parseDocument, stringify } from "yaml";
-import { validate, type Settings, type Reviewer } from "../shared/settings.ts";
+import {
+  image,
+  newer,
+  validate,
+  type Settings,
+  type Reviewer,
+} from "../shared/settings.ts";
 
 export type Api = (
   path: string,
@@ -33,7 +39,6 @@ export function buildkite(token: string): Api {
     }
   };
 }
-const image = "kitereviewer:0.2.0";
 const roles = ["review", "webhook"] as const;
 type Role = (typeof roles)[number];
 type Pipeline = {
@@ -48,7 +53,13 @@ function managed(s: Settings, role: Role) {
     ? { KR_MODEL: s.model, KR_POLICY: s.policy, KR_APPROVE: String(s.approve) }
     : { KR_UPDATES: String(s.updates) };
 }
-function pipeline(s: Settings, id: string, role: Role, app = "pending") {
+function pipeline(
+  s: Settings,
+  id: string,
+  role: Role,
+  version: string,
+  app = "pending",
+) {
   const review = role === "review";
   const env = {
     KR_VERSION: "1",
@@ -56,9 +67,7 @@ function pipeline(s: Settings, id: string, role: Role, app = "pending") {
     ...managed(s, role),
     ...(review ? { KR_APP: app } : { KR_TARGET: `kr-${id}-review` }),
   };
-  const command = review
-    ? `docker run --rm -e KR_APP -e KR_KEY -e BUILDKITE_AGENT_ENDPOINT -e BUILDKITE_AGENT_ACCESS_TOKEN -e KR_MODEL -e KR_POLICY -e KR_APPROVE -e KR_REQUEST ${image} review`
-    : `set -eo pipefail\nbuildkite-agent meta-data get buildkite:webhook | docker run --rm -i -e KR_TARGET -e KR_UPDATES ${image} webhook | buildkite-agent pipeline upload --no-interpolation`;
+  const command = runtimeCommand(role, version);
   const secrets = review
     ? {
         KR_KEY: `KR_${id.toUpperCase()}_KEY`,
@@ -89,17 +98,28 @@ function pipeline(s: Settings, id: string, role: Role, app = "pending") {
   };
 }
 
+function runtimeCommand(role: Role, version: string) {
+  const auth =
+    version === "0.1.0"
+      ? "-e KR_OPENAI"
+      : "-e BUILDKITE_AGENT_ENDPOINT -e BUILDKITE_AGENT_ACCESS_TOKEN";
+  return role === "review"
+    ? `docker run --rm -e KR_APP -e KR_KEY ${auth} -e KR_MODEL -e KR_POLICY -e KR_APPROVE -e KR_REQUEST ${image(version)} review`
+    : `set -eo pipefail\nbuildkite-agent meta-data get buildkite:webhook | docker run --rm -i -e KR_TARGET -e KR_UPDATES ${image(version)} webhook | buildkite-agent pipeline upload --no-interpolation`;
+}
+
 export async function begin(
   api: Api,
   org: string,
   s: Settings,
   origin: string,
+  version: string,
 ) {
   validate(s);
   const id = randomBytes(6).toString("hex");
   const root = `/${org}/pipelines`;
-  const review = await api(root, "POST", pipeline(s, id, "review"));
-  const hook = await api(root, "POST", pipeline(s, id, "webhook"));
+  const review = await api(root, "POST", pipeline(s, id, "review", version));
+  const hook = await api(root, "POST", pipeline(s, id, "webhook", version));
   const triggers = `${root}/${hook.slug}/triggers`;
   const trigger = await api(triggers, "POST", {
     label: "GitHub pull requests",
@@ -144,7 +164,8 @@ export async function begin(
         policy,
       });
       await api(`${root}/${review.slug}`, "PATCH", {
-        configuration: pipeline(s, id, "review", String(app.id)).configuration,
+        configuration: pipeline(s, id, "review", version, String(app.id))
+          .configuration,
       });
       await api(`${triggers}/${trigger.id}`, "PATCH", {
         verification: { strategy: "hmac", secret: app.webhook_secret },
@@ -171,15 +192,23 @@ function read(pair: Pipeline[], id: string) {
       throw Error("Unexpected pipeline");
     const doc = parseDocument(p.configuration);
     const { env, steps, checkout } = doc.toJS();
-    const step = steps.find((step: { key: string }) => step.key === role);
+    const index = steps.findIndex((step: { key: string }) => step.key === role);
+    const step = steps[index];
+    const version: string = step?.command?.match(
+      /kitereviewer:([\d.-]+) /,
+    )?.[1];
     if (
       doc.errors.length ||
       env.KR_VERSION !== "1" ||
       checkout?.skip !== true ||
-      !step?.command?.includes(`${image} ${role}`)
+      !version ||
+      step.command !== runtimeCommand(role, version) ||
+      (role === "review" &&
+        version === "0.1.0" &&
+        step.secrets?.KR_OPENAI !== `KR_${id.toUpperCase()}_OPENAI`)
     )
       throw Error("Unknown format");
-    return { p, doc, env, role };
+    return { p, doc, env, role, version, index };
   });
   const [r, h] = docs.map((d) => d.env);
   if (
@@ -188,6 +217,11 @@ function read(pair: Pipeline[], id: string) {
     h.KR_NAME !== r.KR_NAME
   )
     throw Error("Incomplete setup");
+  const version = docs[0].version;
+  const previous: string | undefined = r.KR_PREVIOUS_RUNTIME;
+  if (docs[1].version !== version || previous !== h.KR_PREVIOUS_RUNTIME)
+    throw Error("Mismatched versions");
+  if (previous !== undefined) image(previous);
   const settings = {
     name: r.KR_NAME,
     cluster: pair[0].cluster_id,
@@ -200,7 +234,61 @@ function read(pair: Pipeline[], id: string) {
   const revision = createHash("sha256")
     .update(JSON.stringify(docs.map((d) => d.p.configuration)))
     .digest("hex");
-  return { docs, reviewer: { ...settings, id, revision } };
+  return { docs, reviewer: { ...settings, id, revision, version, previous } };
+}
+
+export async function changeRuntime(
+  api: Api,
+  org: string,
+  selected: Reviewer,
+  action: "upgrade" | "rollback",
+  latest: string,
+) {
+  if (!/^[a-f0-9]{12}$/.test(selected.id)) throw Error("Reviewer unavailable");
+  const root = `/${org}/pipelines`;
+  const pair = await Promise.all(
+    roles.map((role) => api(`${root}/kr-${selected.id}-${role}`)),
+  );
+  const { docs, reviewer } = read(pair, selected.id);
+  const target = action === "upgrade" ? latest : reviewer.previous;
+  if (
+    selected.revision !== reviewer.revision ||
+    !target ||
+    (action === "upgrade" && !newer(latest, reviewer.version))
+  )
+    throw Error("Settings changed. Reload before updating.");
+  for (const { doc, role, index } of docs) {
+    const path = ["steps", index];
+    doc.setIn([...path, "command"], runtimeCommand(role, target));
+    if (action === "upgrade")
+      doc.setIn(["env", "KR_PREVIOUS_RUNTIME"], reviewer.version);
+    else doc.deleteIn(["env", "KR_PREVIOUS_RUNTIME"]);
+    if (role === "review") {
+      const key = [...path, "secrets", "KR_OPENAI"];
+      if (reviewer.version === "0.1.0") doc.deleteIn(key);
+      if (target === "0.1.0")
+        doc.setIn(key, `KR_${reviewer.id.toUpperCase()}_OPENAI`);
+    }
+  }
+  const [worker, hook] = docs;
+  const update = (slug: string, configuration: string) =>
+    api(`${root}/${slug}`, "PATCH", { configuration });
+  const before = worker.p.configuration;
+  await update(worker.p.slug, worker.doc.toString({ lineWidth: 0 }));
+  try {
+    await update(hook.p.slug, hook.doc.toString({ lineWidth: 0 }));
+  } catch (error) {
+    // A lost response can mean the second write succeeded. Check both before undoing the first.
+    const current = await api(`${root}/${hook.p.slug}`);
+    if (current.configuration === hook.doc.toString({ lineWidth: 0 })) return;
+    if (
+      current.configuration === hook.p.configuration &&
+      (await api(`${root}/${worker.p.slug}`)).configuration ===
+        worker.doc.toString({ lineWidth: 0 })
+    )
+      await update(worker.p.slug, before);
+    throw error;
+  }
 }
 export async function discover(api: Api, org: string, edit?: Reviewer) {
   const root = `/${org}/pipelines`;

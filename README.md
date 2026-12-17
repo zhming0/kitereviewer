@@ -20,16 +20,22 @@ Live setup creates resources, can incur charges and will post reviews. Test in a
 
 Ask an organization admin to enable [OpenAI in Buildkite Model Providers](https://buildkite.com/docs/apis/model-providers/openai). Choose **Buildkite Hosted Token** for Buildkite billing or connect an existing account there. Review jobs use the Buildkite job token for the Responses API. Scoped agent tokens need `ai_proxy`. KiteReviewer never needs your OpenAI key.
 
-1. Use a trusted Buildkite cluster with a default queue, recent agents supporting `checkout.skip`, Buildkite Secrets, Bash and Docker. Build `docker build -t kitereviewer:0.2.0 .` on **each** eligible agent or load the same image there. No image is published. The pipelines use a placeholder Git URL because the API requires a repository. They skip checkout and never execute the proposed code.
+1. Use a trusted Buildkite cluster with a default queue, recent agents supporting `checkout.skip`, Buildkite Secrets, Bash and Docker. Sign in with `gh auth login` locally so the wizard can find the latest [GitHub release](https://github.com/zhming0/kitereviewer/releases). Agents need pull access to `ghcr.io/zhming0/kitereviewer` (authenticate Docker separately for private packages). The pipelines use a placeholder Git URL because the API requires a repository. They skip checkout and never execute the proposed code.
 2. Supply `KITEREVIEWER_BUILDKITE_TOKEN` in the local process environment with `read_organizations`, `read_clusters`, `read_pipelines`, `write_pipelines` and, for creation, `write_secrets`. You need pipeline creation and full trigger management access. Keep the token out of the repository. The CLI does not load dotenv files.
 3. Run `npm start -- --live` on the browser's machine. Choose a unique App name, GitHub owner, Buildkite organization, cluster and model. Confirmation creates two tagged pipelines and a disabled trigger. Keep the CLI running through [GitHub App registration](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest). The callback stores only the GitHub App private key as a cluster secret limited to triggered main-branch builds of the review pipeline. It enables HMAC verification and delivery together, then redirects to GitHub to install the App. Select only repositories that may share their diffs and guidance with OpenAI.
 4. Open a non-draft test PR. Check for a signed delivery, a webhook build, a downstream review build and a comment on the expected commit. New commits are optional. A closed, draft or moved PR is skipped on the final check. Approvals require explicit opt-in and a clean model response. Model output can be wrong, so keep human review requirements in place.
 
 Run the same live command from any machine to edit. Discovery reads matching `kr-<id>` tags and versioned YAML settings, never secret values. Manage repository selection in GitHub and rotate credentials in Buildkite. If setup stops partway, inspect the tagged pipelines, trigger, `KR_<ID>_*` secrets and GitHub App before retrying. Creation is not transactional: disable delivery and remove incomplete resources manually. A new attempt creates a new pair. If an edit fails, reload to see which changes landed.
 
-### Upgrading from 0.1.0
+## Upgrade or roll back
 
-After enabling the provider and loading the new image, update both pipelines to `kitereviewer:0.2.0` in Buildkite. In the review step, remove the `KR_OPENAI` secret mapping and replace `-e KR_OPENAI` with `-e BUILDKITE_AGENT_ENDPOINT -e BUILDKITE_AGENT_ACCESS_TOKEN` in the Docker command. Verify a test review before retiring the old secret. The wizard leaves older pipelines and secrets untouched.
+Restart the wizard to check for releases. Choose **Upgrade** on a reviewer, inspect **Image changes**, then confirm. Both pipelines pin the selected version. **Roll back** returns to the previous image while keeping subsequent settings edits. Unknown commands, mixed versions and stale previews require inspection before updating. If a write fails, check both pipelines before retrying. Demo reviewers start on an older simulated release so you can try both actions from **View reviewers**.
+
+For local 0.1.0 and 0.2.0 images, keep the previous image on agents for rollback. Upgrading 0.1.0 switches the review job to Buildkite Model Providers. Keep the original OpenAI secret while you need rollback to 0.1.0. The installer never deletes it.
+
+## Publish a release
+
+Hosted Buildkite jobs check types, run tests and smoke-test the container. On `main`, unblock **Release** to build Linux amd64 and arm64 images. The release jobs need a `GITHUB_TOKEN` cluster secret with package write and repository contents write access. They push `ghcr.io/zhming0/kitereviewer` with `latest` and a UTC `YYYY.M.D-1HHMMSS` tag, then create a matching GitHub release at the built commit. Installed reviewers never follow `latest` automatically.
 
 ## Guidance and checks
 

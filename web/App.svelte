@@ -17,6 +17,8 @@
   import {
     defaults,
     models,
+    image,
+    newer,
     repository,
     type Reviewer,
     type Settings,
@@ -28,6 +30,10 @@
     warnings: string[] = [];
   let settings: Settings & { id?: string } = { ...defaults },
     original: Reviewer | undefined;
+  let latest = "",
+    notice = "";
+  let operation: "upgrade" | "rollback" | undefined;
+  $: target = operation === "rollback" ? original?.previous : latest;
   let demo: boolean | undefined,
     step = 0,
     error = "",
@@ -76,6 +82,8 @@
     }
   }
   function start(existing?: Reviewer) {
+    operation = undefined;
+    notice = "";
     original = existing;
     settings = existing
       ? { ...existing }
@@ -85,22 +93,36 @@
     error = "";
   }
   async function load() {
+    operation = undefined;
+    notice = "";
     step = 0;
     reviewers = [];
     clusters = [];
     warnings = [];
     ({ clusters, reviewers, warnings } = await request("list"));
-    if (!reviewers.length) start();
+    if (!reviewers.length && !warnings.length && latest) start();
   }
   onMount(() => {
     void run(async () => {
-      ({ demo, orgs } = await request("init"));
+      ({ demo, orgs, latest } = await request("init"));
       org = orgs[0]?.slug;
       if (!org) throw Error("No accessible Buildkite organizations.");
       await load();
     });
   });
+  function preview(r: Reviewer, action: "upgrade" | "rollback") {
+    start(r);
+    operation = action;
+    step = 3;
+  }
   async function save() {
+    if (operation && original) {
+      const message = `${original.name} ${operation === "upgrade" ? "upgraded" : "rolled back"} to ${target}.`;
+      await request(operation);
+      await load();
+      notice = message;
+      return;
+    }
     const data = await request(original ? "edit" : "create");
     if (data.manifest) {
       const form = document.createElement("form");
@@ -164,9 +186,20 @@
   <section>
     <aside>
       <small>
-        {step === 0 ? "Workspace" : original ? "Edit reviewer" : "New reviewer"}
+        {step === 0
+          ? "Workspace"
+          : operation
+            ? "Runtime"
+            : original
+              ? "Edit reviewer"
+              : "New reviewer"}
       </small>
-      {#if step === 0}<h2>Your reviewers</h2>
+      {#if operation}<h2>{original?.name}</h2>
+        <p>
+          {operation === "upgrade" ? "Upgrade" : "Roll back"} the runtime for both
+          pipelines.
+        </p>
+      {:else if step === 0}<h2>Your reviewers</h2>
         <p>Manage the reviewers in this Buildkite organization.</p>
       {:else}
         <ol>
@@ -239,20 +272,46 @@
       <fieldset disabled={busy}>
         {#if step === 0}
           <h1>Reviewers</h1>
-          {#each reviewers as r}<button
+          {#if notice}<p role="status">{notice}</p>{/if}
+          {#if !latest}<p role="alert">
+              Could not find a release. Check GitHub CLI access and restart
+              KiteReviewer. Existing reviewers can still be edited.
+            </p>{/if}
+          {#each reviewers as r}<div class="item">
+              <button type="button" class="plain edit" onclick={() => start(r)}>
+                {@render kite()}<span>
+                  {r.name}<em>
+                    {r.model} · {r.approve
+                      ? "Approvals enabled"
+                      : "Comments only"}
+                  </em>
+                </span><Settings2 size={18} /> Edit
+              </button>
+              <div class="runtime">
+                <span>
+                  Runtime {r.version}{latest === r.version
+                    ? " · Up to date"
+                    : ""}
+                </span>
+                {#if newer(latest, r.version)}<button
+                    type="button"
+                    onclick={() => preview(r, "upgrade")}
+                  >
+                    Upgrade <ArrowRight size={14} />
+                  </button>{/if}
+                {#if r.previous}<button
+                    class="plain"
+                    type="button"
+                    onclick={() => preview(r, "rollback")}
+                  >
+                    Roll back
+                  </button>{/if}
+              </div>
+            </div>{/each}
+          {#if clusters.length && latest}<button
               type="button"
-              class="item"
-              onclick={() => start(r)}
+              onclick={() => start()}
             >
-              {@render kite()}<span>
-                {r.name}<em>
-                  {r.model} · {r.approve
-                    ? "Approvals enabled"
-                    : "Comments only"}
-                </em>
-              </span><Settings2 size={18} /> Edit
-            </button>{/each}
-          {#if clusters.length}<button type="button" onclick={() => start()}>
               <Plus size={17} />New reviewer
             </button>{/if}
         {:else if step === 1}
@@ -316,6 +375,52 @@
             <input type="checkbox" bind:checked={settings.approve} />Approve
             when the model finds no issues
           </label>
+        {:else if operation && original && target}
+          <h1>
+            {operation === "upgrade" ? "Upgrade" : "Roll back"}
+            {original.name}
+          </h1>
+          <p>
+            Both the webhook and review pipelines will use this image on their
+            next run.
+          </p>
+          <div class="row">Installed<strong>{original.version}</strong></div>
+          <div class="row">
+            {operation === "upgrade"
+              ? "New release"
+              : "Previous release"}<strong>{target}</strong>
+          </div>
+          <div class="note">
+            <ShieldCheck size={18} />
+            <div>
+              Keep your GitHub App, repository access, model and review rules. {operation ===
+              "upgrade"
+                ? "You can roll back one release."
+                : "This uses the previous runtime with your current settings."}
+            </div>
+          </div>
+          {#if original.version === "0.1.0"}<p>
+              Enable OpenAI in Buildkite Model Providers. The old key stays in
+              Buildkite for rollback.
+            </p>{/if}
+          {#if target === "0.1.0"}<p>
+              This requires the original OpenAI secret.
+            </p>{/if}
+          <details>
+            <summary>Image changes</summary><code>
+              − {image(original.version)}
+            </code><code>+ {image(target)}</code>
+          </details>
+          {#if !demo && !target.startsWith("0.")}<a
+              href="https://github.com/zhming0/kitereviewer/releases/tag/{target}"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Release notes ↗
+            </a>{/if}
+          {#if !demo}<p>
+              Confirm your agents can pull the target image before continuing.
+            </p>{/if}
         {:else if step === 3}
           <h1>{original ? "Confirm changes" : "Confirm setup"}</h1>
           <p>
@@ -339,8 +444,8 @@
                 <b>
                   {demo ? "Simulated setup" : "Resources and permissions"}
                 </b><br />Two Buildkite pipelines, a signed GitHub trigger and
-                one secret for the GitHub App private key. The GitHub App
-                reads contents and writes pull request reviews. {demo
+                one secret for the GitHub App private key. The GitHub App reads
+                contents and writes pull request reviews. {demo
                   ? "Sample repository: northstar/store."
                   : "Register the App and select repositories on GitHub. Keep this command running until installation."}
               </div>
@@ -349,8 +454,8 @@
                 GitHub owner: {owner || "Personal account"}
               </p>{/if}
             <p>
-              Enable OpenAI in Buildkite Model Providers. OpenAI receives diffs and guidance. Builds and requests may incur
-              charges.
+              Enable OpenAI in Buildkite Model Providers. OpenAI receives diffs
+              and guidance. Builds and requests may incur charges.
             </p>{/if}
         {:else}
           <h1>{original ? "Changes saved" : `${settings.name} is ready`}</h1>
@@ -393,22 +498,30 @@
                 type="button"
                 onclick={() => {
                   error = "";
-                  if (step === 1 || (step === 2 && original)) step = 0;
+                  if (operation) {
+                    operation = undefined;
+                    step = 0;
+                  } else if (step === 1 || (step === 2 && original)) step = 0;
                   else step--;
                 }}
               >
                 <ArrowLeft size={16} /> Back
               </button>{/if}
             <button
-              disabled={(step === 3 && !changes.length) || !clusters.length}
+              disabled={!operation &&
+                ((step === 3 && !changes.length) || !clusters.length)}
             >
-              {step === 3
-                ? original
-                  ? "Save changes"
-                  : demo
-                    ? "Create reviewer"
-                    : "Create pipelines & register"
-                : "Continue"}<ArrowRight size={17} />
+              {operation
+                ? operation === "upgrade"
+                  ? "Upgrade reviewer"
+                  : "Roll back reviewer"
+                : step === 3
+                  ? original
+                    ? "Save changes"
+                    : demo
+                      ? "Create reviewer"
+                      : "Create pipelines & register"
+                  : "Continue"}<ArrowRight size={17} />
             </button>
           {/if}
         </footer>

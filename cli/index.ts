@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import open from "open";
-import { begin, buildkite, discover } from "./pipelines.ts";
+import { begin, buildkite, changeRuntime, discover } from "./pipelines.ts";
+import { calver } from "../shared/settings.ts";
 import { demoApi, simulate } from "./demo.ts";
 
 const args = process.argv.slice(2);
@@ -41,12 +44,23 @@ for (const bundle of [output].flat()) {
       asset.type === "chunk" ? asset.code : asset.source,
     );
 }
+async function latestRelease() {
+  if (demo) return "2026.12.17-1093000";
+  const { stdout } = await promisify(execFile)(
+    "gh",
+    ["api", "repos/zhming0/kitereviewer/releases/latest", "--jq", ".tag_name"],
+    { timeout: 10000 },
+  );
+  return calver.test(stdout.trim()) ? stdout.trim() : "";
+}
+const latest = await latestRelease().catch(() => "");
 let origin: string;
 const pending = new Map<string, Awaited<ReturnType<typeof begin>>>();
 async function action(path: string, { org, settings }: any) {
   if (path === "/init")
     return {
       demo,
+      latest,
       orgs: (await api("")).map(({ name, slug }: any) => ({ name, slug })),
     };
   if (!/^[\w-]+$/.test(org) || !org) throw Error("Select an organization.");
@@ -58,13 +72,33 @@ async function action(path: string, { org, settings }: any) {
         name,
       })),
     };
+  if (path === "/upgrade" || path === "/rollback") {
+    await changeRuntime(
+      api,
+      org,
+      settings,
+      path === "/upgrade" ? "upgrade" : "rollback",
+      latest,
+    );
+    return {};
+  }
   if (path === "/edit") {
     await discover(api, org, settings);
     return {};
   }
   if (path === "/sample" && demo) return simulate(api, org, settings.id);
   if (path === "/create") {
-    const setup = await begin(api, org, settings, origin);
+    if (!latest)
+      throw Error(
+        "Check GitHub CLI access to KiteReviewer releases and restart.",
+      );
+    const setup = await begin(
+      api,
+      org,
+      settings,
+      origin,
+      demo ? "2026.9.8-1153010" : latest,
+    );
     if (demo) {
       await setup.finish({
         id: 1,

@@ -279,8 +279,7 @@ footer button:last-child {
 button:hover {
   background: #4932b6;
 }
-.plain:hover,
-.item:hover {
+.plain:hover {
   background: #eeebff;
   color: #4e34bd;
 }
@@ -311,6 +310,40 @@ button:disabled {
   margin: 18px 0;
   text-align: left;
   box-shadow: none;
+}
+.edit {
+  width: 100%;
+  text-align: left;
+  padding: 6px;
+}
+.runtime {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 6px 0;
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: #625d7c;
+}
+.runtime button {
+  padding: 7px 10px;
+  font-size: 13px;
+}
+details {
+  margin: 18px 0;
+}
+summary,
+a {
+  color: var(--purple);
+  cursor: pointer;
+}
+code {
+  display: block;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
 }
 .item span {
   flex: 1;
@@ -405,7 +438,7 @@ pre {
   .item {
     padding: 12px;
   }
-  .item > svg:first-child {
+  .edit > svg:first-child {
     display: none;
   }
   input,

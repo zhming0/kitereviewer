@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+version=$(buildkite-agent meta-data get release-version)
+commit=$(buildkite-agent meta-data get release-commit)
+
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data @- https://api.github.com/repos/zhming0/kitereviewer/releases <<EOF
+{
+  "tag_name": "$version",
+  "name": "$version",
+  "body": "Runtime image: ghcr.io/zhming0/kitereviewer:$version",
+  "target_commitish": "$commit",
+  "generate_release_notes": true
+}
+EOF
