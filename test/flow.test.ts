@@ -28,6 +28,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
     triggers: any[] = [];
   const api: Api = async (path, method, data: any) => {
     if (path.includes("/triggers")) {
+      if (!method) return { items: [{ ...triggers[0], id: "trigger" }] };
       triggers.push(data);
       return { id: "trigger", endpoint_url: "https://example.invalid/hook" };
     }
@@ -51,6 +52,18 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
     "2026.12.18-1100000",
   );
   assert.equal(triggers[0].enabled, false);
+  assert.deepEqual(setup.manifest.default_events, [
+    "pull_request",
+    "issue_comment",
+    "check_run",
+  ]);
+  assert.equal(setup.manifest.default_permissions.checks, "write");
+  assert.equal(setup.manifest.default_permissions.issues, "read");
+  assert.ok(Buffer.byteLength(triggers[0].filter.expression) <= 256);
+  assert.match(triggers[0].filter.expression, /rerequested/);
+  assert.match(triggers[0].filter.expression, /comment.body.matches/);
+  for (const event of setup.manifest.default_events)
+    assert.ok(triggers[0].filter.expression.includes(`"${event}"`));
   assert.equal(
     setup.manifest.redirect_url,
     "https://example.org/kitereviewer/",
@@ -80,6 +93,8 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   assert.ok(!worker.configuration.includes(secret.value));
   assert.match(step.command, /-e BUILDKITE_AGENT_ENDPOINT /);
   assert.match(step.command, /-e BUILDKITE_AGENT_ACCESS_TOKEN /);
+  assert.match(step.command, /-e BUILDKITE_BUILD_URL -e BUILDKITE_JOB_ID /);
+  assert.match(parse(hook.configuration).steps[0].command, /-e KR_REQUESTED /);
   assert.doesNotMatch(hook.configuration, /BUILDKITE_AGENT_ACCESS_TOKEN/);
   assert.equal(parse(hook.configuration).steps[0].secrets, undefined);
   worker.configuration += "\n# maintained by the user\nnotify: []\n";
@@ -138,6 +153,9 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   for (const p of [worker, hook]) {
     p.configuration = p.configuration
       .replace(restored.version, "2026.12.17-1045358")
+      .replace("-e BUILDKITE_BUILD_URL -e BUILDKITE_JOB_ID ", "")
+      .replace("-e KR_REQUESTED ", "")
+      .replace(/^  KR_REQUESTED: .*\n/m, "")
       .replace("-e KR_EVERYONE ", "")
       .replace(/^  KR_EVERYONE: .*\n/m, "");
   }
@@ -224,6 +242,7 @@ for (const [approve, clean, change, expected] of [
       async (url, init) => {
         const path = new URL(String(url)).pathname;
         const headers = new Headers(init?.headers);
+        if (path === "/app") return Response.json({ slug: "scout" });
         if (path === "/app/installations/1/access_tokens") {
           const [header, payload, signature] = headers
             .get("Authorization")!
@@ -313,6 +332,7 @@ for (const [approve, clean, change, expected] of [
           );
         }
         if (path === "/repos/northstar/store/pulls/42/reviews") {
+          if (init?.method === "GET") return Response.json([]);
           assert.equal(init?.method, "POST");
           post = JSON.parse(String(init.body));
           return Response.json({});

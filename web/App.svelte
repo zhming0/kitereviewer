@@ -34,6 +34,8 @@
     supportsClaude,
     image,
     newer,
+    requestedReviewer,
+    supportsInteractions,
     supportsTrust,
     repository,
     type Reviewer,
@@ -52,6 +54,7 @@
   let custom = false;
   let selectedProvider: keyof typeof MODEL_IDS = provider(defaults.model);
   $: claudeAvailable = supportsClaude(original?.version ?? latest);
+  $: interactions = supportsInteractions(original?.version ?? latest);
   $: target = operation === "rollback" ? original?.previous : latest;
   const callback = new URL("./", location.href).href;
   let api: Api;
@@ -72,16 +75,13 @@
   const rows = {
     model: "Review model",
     policy: "Shared policy",
+    requested: "Also review requests for",
     everyone: "Include external PRs",
     updates: "Review new commits",
     approve: "Allow approvals",
   };
   const display = (value: string | boolean) =>
-    typeof value === "boolean"
-      ? value
-        ? "Yes"
-        : "No"
-      : value || "No shared repository";
+    typeof value === "boolean" ? (value ? "Yes" : "No") : value || "None";
   $: changes = (Object.keys(rows) as (keyof typeof rows)[]).filter(
     (k) => !original || original[k] !== settings[k],
   );
@@ -157,6 +157,7 @@
         "No accessible Buildkite organizations. Check your organization access, then reload.",
       );
     await load();
+    if (demo) start();
   }
   onMount(() => void run(init));
   async function connect() {
@@ -170,21 +171,22 @@
   async function save() {
     if (operation && original) {
       const message = `${original.name} ${operation === "upgrade" ? "upgraded" : "rolled back"} to ${target}.`;
-      await changeRuntime(api, org, original, operation, latest);
+      const warning = await changeRuntime(
+        api,
+        org,
+        original,
+        operation,
+        latest,
+      );
       await load();
+      if (warning) warnings = [...warnings, warning];
       notice = message;
       return;
     }
     if (original) {
       await discover(api, org, { ...original, ...settings });
     } else {
-      const setup = await begin(
-        api,
-        org,
-        settings,
-        callback,
-        demo ? "2026.12.17-1153010" : latest,
-      );
+      const setup = await begin(api, org, settings, callback, latest);
       if (demo)
         await setup.finish({
           id: 1,
@@ -206,7 +208,7 @@
   <details class="policy">
     <summary>Built-in policy, skills and data access</summary>
     <h3>Built-in instructions</h3>
-    {#if original && !demo && original.version !== latest}
+    {#if original && original.version !== latest}
       <p>
         This preview describes the current release. Your installed runtime ({original.version})
         may differ.
@@ -217,14 +219,11 @@
       The image contains this policy and no bundled skills. The reviewer reads
       guidance as text. It does not run scripts from the repository.
     </p>
-    <p>
-      Mentions and reviewer requests don’t start reviews. GitHub shows the
-      review on the pull request. Check build status in Buildkite.
-    </p>
     <h3>What {provider(settings.model)} receives</h3>
     <p>
-      For each eligible PR, the reviewer sends the diff and these instructions
-      to the model. It adds guidance from the default branches, in this order:
+      The model receives the diff, these instructions and up to 24,000
+      characters of the bot’s previous reviews on this PR. It also receives
+      guidance from the default branches, in this order:
     </p>
     {#if settings.policy}
       <p>
@@ -247,8 +246,8 @@
     </p>
     <p>
       Buildkite Secrets holds the app private key. The webhook trigger uses a
-      separate signing secret. Builds receive PR event data. GitHub stores the
-      posted review.
+      separate signing secret. Builds receive webhook data, including comment
+      text. GitHub stores reviews and Checks with links to Buildkite jobs.
     </p>
     {#if demo}<p>In this demo, nothing leaves the tab.</p>
     {:else if latest}<a
@@ -487,7 +486,10 @@
                   >
                     Upgrade <ArrowRight size={14} />
                   </button>{/if}
-                {#if r.previous && (provider(r.model) !== "Anthropic" || supportsClaude(r.previous))}<button
+                {#if r.previous && r.requested && !supportsInteractions(r.previous)}<span>
+                    Clear the optional reviewer in Edit before rolling back.
+                  </span>
+                {:else if r.previous && (provider(r.model) !== "Anthropic" || supportsClaude(r.previous))}<button
                     class="plain"
                     type="button"
                     onclick={() => preview(r, "rollback")}
@@ -621,11 +623,9 @@
             </p>
           {:else}
             <label>
-              Who can trigger reviews?
+              Whose PRs get reviewed?
               <select bind:value={settings.everyone}>
-                <option value={false}>
-                  Trusted contributors only (recommended)
-                </option>
+                <option value={false}>Trusted contributors only</option>
                 <option value={true}>Everyone, including forks</option>
               </select>
             </label>
@@ -642,6 +642,27 @@
             <input type="checkbox" bind:checked={settings.updates} />Review new
             commits
           </label>
+          {#if interactions}
+            <label>
+              Also review requests for <i>Optional</i>
+              <input
+                placeholder="username or org/team"
+                pattern={requestedReviewer.source}
+                title="Enter a GitHub username or org/team without @"
+                bind:value={settings.requested}
+              />
+            </label>
+            <em>
+              GitHub still notifies that person or team. Their request stays
+              open.
+            </em>
+            <p>
+              People with write access can also comment <b>@app-slug review</b>
+              or rerun the GitHub Check. The same PR rules apply.
+            </p>
+          {:else}
+            <p>Upgrade for mentions, review requests and GitHub Checks.</p>
+          {/if}
           <label class="toggle">
             <input type="checkbox" bind:checked={settings.approve} />Approve
             {original && !supportsTrust(original.version)
@@ -729,6 +750,25 @@
               </div>
             </div>
           {/if}
+          {#if supportsInteractions(target) && !supportsInteractions(original.version)}
+            <h3>Enable mentions and Checks on GitHub</h3>
+            <p>
+              The upgrade updates the Buildkite trigger. In your GitHub App’s
+              <b>Permissions &amp; events</b>, give Issues read access and
+              Checks read and write access. Subscribe to Issue comment and Check
+              run. Keep Pull request enabled.
+            </p>
+            <p>
+              Ask each installation owner to approve the new permissions.
+              Automatic reviews can continue without Checks while approval is
+              pending.
+            </p>
+          {:else if !supportsInteractions(target) && supportsInteractions(original.version)}
+            <p role="alert">
+              Rolling back stops mentions, review requests and Checks. GitHub
+              App permissions stay unchanged.
+            </p>
+          {/if}
           {#if original.version === "0.1.0"}<p>
               Enable OpenAI in Buildkite Model Providers. The old key stays in
               Buildkite for rollback.
@@ -776,7 +816,8 @@
                   {demo ? "Simulated setup" : "Resources and permissions"}
                 </b><br />Two Buildkite pipelines, a signed GitHub trigger and
                 one secret for the GitHub App private key. The GitHub App reads
-                contents and writes pull request reviews. {demo
+                contents and issues, writes pull request reviews and Checks, and
+                receives PR, issue comment and Check run events. {demo
                   ? "Sample repository: northstar/store."
                   : "Register the App and select repositories on GitHub. Keep this tab open until installation."}
               </div>
@@ -787,7 +828,8 @@
             <p>
               Enable {provider(settings.model)} in Buildkite Model Providers. {provider(
                 settings.model,
-              )} receives diffs and guidance. Builds and requests may incur charges.
+              )} receives diffs, prior bot reviews and guidance. Builds and requests
+              may incur charges.
             </p>{/if}
         {:else if pending}
           <h1>Register {settings.name} on GitHub</h1>
@@ -817,6 +859,11 @@
         {:else if install}
           <h1>Install {settings.name}</h1>
           <p>Choose which repositories the app may review on GitHub.</p>
+          <p>
+            After installation, comment <b>
+              @{new URL(install).pathname.split("/")[2]} review
+            </b> on an eligible PR to request another review.
+          </p>
           <a href={install} target="_blank" rel="noreferrer">
             Install GitHub App ↗
           </a>
@@ -832,6 +879,9 @@
               <b><GitPullRequest size={17} /> northstar/store #42</b>
               <p>Update the free shipping threshold</p>
               {#if result}<pre>{diff.split("\n").slice(-2).join("\n")}</pre>
+                {#if interactions}<b>
+                    <Check size={17} /> KiteReviewer review · Completed
+                  </b>{/if}
                 <b>{settings.name} commented</b>
                 <p>
                   cart.ts:3 · A $50 cart now pays $5 shipping. Keep &gt;= so

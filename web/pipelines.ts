@@ -2,6 +2,7 @@ import { parseDocument, stringify } from "yaml";
 import {
   image,
   newer,
+  supportsInteractions,
   supportsTrust,
   validate,
   type Settings,
@@ -17,9 +18,14 @@ export class SessionExpired extends Error {}
 export function buildkite(token: string): Api {
   return async (path, method = "GET", data) => {
     const result = [];
+    const base = `https://api.buildkite.com/v2/organizations${path}`;
+    const triggers = method === "GET" && path.endsWith("/triggers");
+    let next = `${base}?per_page=100`;
     for (let page = 1; ; page++) {
       const res = await fetch(
-        `https://api.buildkite.com/v2/organizations${path}${method === "GET" ? `?page=${page}&per_page=100` : ""}`,
+        triggers
+          ? next
+          : `${base}${method === "GET" ? `?page=${page}&per_page=100` : ""}`,
         {
           method,
           headers: {
@@ -36,6 +42,14 @@ export function buildkite(token: string): Api {
           `Buildkite ${method} ${path}: ${res.status}. Check permissions and any partially created resources.`,
         );
       const value = await res.json();
+      if (triggers) {
+        result.push(...value.items);
+        next = value.links?.next;
+        if (!next) return { items: result };
+        if (!next.startsWith(`${base}?`))
+          throw Error("Unexpected trigger page");
+        continue;
+      }
       if (!Array.isArray(value)) return value;
       result.push(...value);
       if (!res.headers.get("link")?.includes('rel="next"')) return result;
@@ -51,7 +65,7 @@ type Pipeline = {
   tags: string[] | null;
   configuration: string;
 };
-function managed(s: Settings, role: Role) {
+function managed(s: Settings, role: Role, version: string) {
   return role === "review"
     ? {
         KR_MODEL: s.model,
@@ -59,7 +73,10 @@ function managed(s: Settings, role: Role) {
         KR_APPROVE: String(s.approve),
         KR_EVERYONE: String(s.everyone),
       }
-    : { KR_UPDATES: String(s.updates) };
+    : {
+        KR_UPDATES: String(s.updates),
+        ...(supportsInteractions(version) ? { KR_REQUESTED: s.requested } : {}),
+      };
 }
 function pipeline(
   s: Settings,
@@ -72,7 +89,7 @@ function pipeline(
   const env = {
     KR_VERSION: "1",
     KR_NAME: s.name,
-    ...managed(s, role),
+    ...managed(s, role, version),
     ...(review ? { KR_APP: app } : { KR_TARGET: `kr-${id}-review` }),
   };
   const command = runtimeCommand(role, version);
@@ -107,13 +124,28 @@ function pipeline(
 }
 
 function runtimeCommand(role: Role, version: string) {
+  const interactions = supportsInteractions(version);
   const auth =
     version === "0.1.0"
       ? "-e KR_OPENAI"
       : "-e BUILDKITE_AGENT_ENDPOINT -e BUILDKITE_AGENT_ACCESS_TOKEN";
   return role === "review"
-    ? `docker run --rm -e KR_APP -e KR_KEY ${auth} -e KR_MODEL -e KR_POLICY -e KR_APPROVE ${supportsTrust(version) ? "-e KR_EVERYONE " : ""}-e KR_REQUEST ${image(version)} review`
-    : `set -eo pipefail\nbuildkite-agent meta-data get buildkite:webhook | docker run --rm -i -e KR_TARGET -e KR_UPDATES ${image(version)} webhook | buildkite-agent pipeline upload --no-interpolation`;
+    ? `docker run --rm -e KR_APP -e KR_KEY ${auth} -e KR_MODEL -e KR_POLICY -e KR_APPROVE ${supportsTrust(version) ? "-e KR_EVERYONE " : ""}${interactions ? "-e BUILDKITE_BUILD_URL -e BUILDKITE_JOB_ID " : ""}-e KR_REQUEST ${image(version)} review`
+    : `set -eo pipefail\nbuildkite-agent meta-data get buildkite:webhook | docker run --rm -i -e KR_TARGET -e KR_UPDATES ${interactions ? "-e KR_REQUESTED " : ""}${image(version)} webhook | buildkite-agent pipeline upload --no-interpolation`;
+}
+
+const triggerLabel = "GitHub pull requests";
+const events = ["pull_request", "issue_comment", "check_run"];
+function expression(version: string) {
+  if (!supportsInteractions(version))
+    return 'webhook.headers["HTTP_X_GITHUB_EVENT"] == "pull_request"';
+  // Buildkite caps CEL at 256 bytes. The router checks the PR and exact mention.
+  return (
+    'webhook.headers.HTTP_X_GITHUB_EVENT in ["pull_request",' +
+    'webhook.payload.action=="rerequested"?"check_run":"",' +
+    'has(webhook.payload.issue)&&webhook.payload.action=="created"&&' +
+    String.raw`webhook.payload.comment.body.matches(r"(?i)^\s*@\S+\s+review\b")?"issue_comment":""]`
+  );
 }
 
 export async function begin(
@@ -134,13 +166,11 @@ export async function begin(
   const hook = await api(root, "POST", pipeline(s, id, "webhook", version));
   const triggers = `${root}/${hook.slug}/triggers`;
   const trigger = await api(triggers, "POST", {
-    label: "GitHub pull requests",
+    label: triggerLabel,
     type: "github",
     enabled: false,
     build: { branch: "main", commit: "HEAD" },
-    filter: {
-      expression: 'webhook.headers["HTTP_X_GITHUB_EVENT"] == "pull_request"',
-    },
+    filter: { expression: expression(version) },
   });
   if (!trigger.endpoint_url)
     throw Error("Missing webhook endpoint. Check the disabled trigger.");
@@ -152,8 +182,14 @@ export async function begin(
       redirect_url: callback,
       hook_attributes: { url: trigger.endpoint_url, active: true },
       public: false,
-      default_permissions: { contents: "read", pull_requests: "write" },
-      default_events: ["pull_request"],
+      default_permissions: {
+        contents: "read",
+        pull_requests: "write",
+        ...(supportsInteractions(version)
+          ? { issues: "read", checks: "write" }
+          : {}),
+      },
+      default_events: supportsInteractions(version) ? events : ["pull_request"],
     },
     async finish(app: {
       id: number;
@@ -239,6 +275,7 @@ function read(pair: Pipeline[], id: string) {
     cluster: pair[0].cluster_id,
     model: r.KR_MODEL,
     policy: r.KR_POLICY,
+    requested: h.KR_REQUESTED ?? "",
     everyone: r.KR_EVERYONE === undefined ? false : bool(r.KR_EVERYONE),
     approve: bool(r.KR_APPROVE),
     updates: bool(h.KR_UPDATES),
@@ -292,27 +329,78 @@ export async function changeRuntime(
       if (reviewer.version === "0.1.0") doc.deleteIn(key);
       if (target === "0.1.0")
         doc.setIn(key, `KR_${reviewer.id.toUpperCase()}_OPENAI`);
+    } else if (supportsInteractions(target))
+      doc.setIn(["env", "KR_REQUESTED"], reviewer.requested);
+    else doc.deleteIn(["env", "KR_REQUESTED"]);
+  }
+  const writes = docs.map(({ p, doc }) => {
+    const path = `${root}/${p.slug}`;
+    return {
+      trigger: false,
+      before: p.configuration,
+      after: doc.toString({ lineWidth: 0 }),
+      read: async () => (await api(path)).configuration,
+      patch: (configuration: string) => api(path, "PATCH", { configuration }),
+    };
+  });
+  let warning: string | undefined;
+  if (supportsInteractions(reviewer.version) !== supportsInteractions(target)) {
+    const triggers = `${root}/${docs[1].p.slug}/triggers`;
+    const { items } = await api(triggers);
+    const matches = items.filter(
+      (t: { type: string; label: string }) =>
+        t.type === "github" && t.label === triggerLabel,
+    );
+    const trigger = matches[0];
+    if (
+      matches.length === 1 &&
+      trigger.filter?.expression === expression(reviewer.version)
+    ) {
+      const path = `${triggers}/${trigger.id}`;
+      const read = async () => {
+        const current = await api(path);
+        if (current.type === "github" && current.label === triggerLabel)
+          return current.filter?.expression;
+      };
+      writes.push({
+        trigger: true,
+        before: trigger.filter.expression,
+        after: expression(target),
+        read,
+        patch: (expression) => api(path, "PATCH", { filter: { expression } }),
+      });
+    } else {
+      warning =
+        "No unique managed GitHub trigger matched. Check the webhook filter in Buildkite; it was left unchanged.";
     }
   }
-  const [worker, hook] = docs;
-  const update = (slug: string, configuration: string) =>
-    api(`${root}/${slug}`, "PATCH", { configuration });
-  const before = worker.p.configuration;
-  await update(worker.p.slug, worker.doc.toString({ lineWidth: 0 }));
-  try {
-    await update(hook.p.slug, hook.doc.toString({ lineWidth: 0 }));
-  } catch (error) {
-    // A lost response can mean the second write succeeded. Check both before undoing the first.
-    const current = await api(`${root}/${hook.p.slug}`);
-    if (current.configuration === hook.doc.toString({ lineWidth: 0 })) return;
-    if (
-      current.configuration === hook.p.configuration &&
-      (await api(`${root}/${worker.p.slug}`)).configuration ===
-        worker.doc.toString({ lineWidth: 0 })
-    )
-      await update(worker.p.slug, before);
-    throw error;
+  // Expand the filter last on upgrade and narrow it first on rollback.
+  if (action === "rollback") writes.reverse();
+  const applied = [];
+  for (const write of writes) {
+    try {
+      if (write.trigger && (await write.read()) !== write.before) {
+        warning =
+          "GitHub trigger changed during the update. Check the webhook filter in Buildkite; it was left unchanged.";
+        continue;
+      }
+      await write.patch(write.after);
+    } catch (error) {
+      // A lost response can mean the write succeeded. Never undo a concurrent edit.
+      const current = await write.read();
+      if (current !== write.after) {
+        if (current === write.before) {
+          for (const previous of applied.reverse()) {
+            if ((await previous.read()) !== previous.after) break;
+            await previous.patch(previous.before);
+          }
+        }
+        throw error;
+      }
+    }
+    applied.push(write);
   }
+  return warning;
 }
 export async function discover(api: Api, org: string, edit?: Reviewer) {
   const root = `/${org}/pipelines`;
@@ -352,9 +440,9 @@ export async function discover(api: Api, org: string, edit?: Reviewer) {
       )
         throw Error("Settings changed. Reload before editing.");
       for (const { doc, p, role, env } of docs) {
-        const changes = Object.entries(managed(edit, role)).filter(
-          ([k, v]) => env[k] !== v,
-        );
+        const changes = Object.entries(
+          managed(edit, role, reviewer.version),
+        ).filter(([k, v]) => env[k] !== v);
         if (!changes.length) continue;
         for (const [k, v] of changes) doc.setIn(["env", k], v);
         await api(`${root}/${p.slug}`, "PATCH", {

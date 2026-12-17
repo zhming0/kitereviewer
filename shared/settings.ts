@@ -5,11 +5,15 @@ export function provider(model: string) {
 export function supportsClaude(version: string) {
   return newer(version, "2026.12.17-1053933");
 }
+export function supportsInteractions(version: string) {
+  return newer(version, "2026.12.17-1061221");
+}
 export const defaults = {
   name: "",
   cluster: "",
   model: "gpt-5.4-mini",
   policy: "",
+  requested: "",
   everyone: false,
   updates: true,
   approve: false,
@@ -37,6 +41,8 @@ export function newer(latest: string, current: string) {
   );
 }
 export const repository = /^[a-zA-Z0-9_\-]+\/(?!\.{1,2}$)[\w.\-]+$/;
+export const requestedReviewer =
+  /^(?=[a-zA-Z0-9\-]{1,39}(?:\/|$))[a-zA-Z0-9](?:-?[a-zA-Z0-9])*(?:\/[a-zA-Z0-9][\w\-]{0,99})?$/;
 export function supportsTrust(version: string) {
   return newer(version, "2026.12.17-1045358");
 }
@@ -55,6 +61,15 @@ export function validate(s: Settings, version: string) {
     typeof s.approve !== "boolean"
   )
     throw Error("Check reviewer name, cluster, model and policy repository.");
+  if (
+    typeof s.requested !== "string" ||
+    (s.requested && !requestedReviewer.test(s.requested))
+  )
+    throw Error("Enter a GitHub username or org/team slug without @.");
+  if (s.requested && !supportsInteractions(version))
+    throw Error(
+      "Upgrade before setting a requested reviewer or clear it before rolling back.",
+    );
   if (provider(s.model) === "Anthropic" && !supportsClaude(version))
     throw Error(
       "Reviewer runtime requires OpenAI. Upgrade before choosing Anthropic or switch to OpenAI before rolling back.",

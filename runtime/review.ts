@@ -2,11 +2,16 @@ import { sign } from "node:crypto";
 import { builtInPolicy } from "../shared/policy.ts";
 import { provider, repository } from "../shared/settings.ts";
 
+const checkName = "KiteReviewer review";
 type Request = {
   repo: string;
   number: number;
-  sha: string;
+  sha?: string;
   installation: number;
+  trigger?: "mention" | "request" | "rerun";
+  actor?: string;
+  slug?: string;
+  appId?: number;
 };
 function check(r: Request) {
   if (
@@ -15,28 +20,63 @@ function check(r: Request) {
     r.number < 1 ||
     !Number.isSafeInteger(r.installation) ||
     r.installation < 1 ||
-    !/^[a-f0-9]{40}$/.test(r.sha)
+    (r.trigger && !r.actor) ||
+    (r.trigger !== "mention" && !/^[a-f0-9]{40}$/.test(r.sha ?? ""))
   )
     throw Error("Invalid pull request");
 }
 export function route(event: any, env: NodeJS.ProcessEnv) {
   const pr = event.pull_request;
-  if (
-    !pr ||
-    pr.draft ||
-    pr.state !== "open" ||
-    !(
-      ["opened", "reopened", "ready_for_review"].includes(event.action) ||
-      (event.action === "synchronize" && env.KR_UPDATES === "true")
-    )
-  )
-    return { steps: [] };
-  const request = {
-    repo: event.repository.full_name,
+  const skip = { steps: [] };
+  const request: Request = {
+    repo: event.repository?.full_name,
     number: event.number,
-    sha: pr.head.sha,
-    installation: event.installation.id,
+    sha: pr?.head?.sha,
+    installation: event.installation?.id,
   };
+  if (event.action === "created" && event.issue?.pull_request) {
+    const match = /^\s*@([\w-]+)(?:\[bot\])?\s+review\b/i.exec(
+      event.comment?.body,
+    );
+    if (
+      !match ||
+      event.issue.state !== "open" ||
+      event.comment.user?.login !== event.sender?.login
+    )
+      return skip;
+    request.trigger = "mention";
+    request.slug = match[1].toLowerCase();
+    request.number = event.issue.number;
+  } else if (event.action === "rerequested" && event.check_run) {
+    const run = event.check_run;
+    // GitHub can omit pull_requests for forks and list several PRs for one SHA.
+    const match = /^kitereviewer:([1-9]\d*)$/.exec(run.external_id);
+    if (!match || run.name !== checkName || !run.app?.id) return skip;
+    request.trigger = "rerun";
+    request.appId = run.app.id;
+    request.number = Number(match[1]);
+    request.sha = run.head_sha;
+  } else {
+    if (!pr || pr.draft || pr.state !== "open") return skip;
+    if (event.action === "review_requested") {
+      const login = event.requested_reviewer?.login?.toLowerCase();
+      const target =
+        login ??
+        `${event.repository.owner.login}/${event.requested_team?.slug}`.toLowerCase();
+      if (login?.endsWith("[bot]")) request.slug = login.slice(0, -5);
+      else if (!env.KR_REQUESTED || target !== env.KR_REQUESTED.toLowerCase())
+        return skip;
+      request.trigger = "request";
+    } else if (
+      !["opened", "reopened", "ready_for_review"].includes(event.action) &&
+      !(event.action === "synchronize" && env.KR_UPDATES === "true")
+    )
+      return skip;
+  }
+  if (request.trigger) {
+    if (event.sender?.type !== "User" || !event.sender.login) return skip;
+    request.actor = event.sender.login;
+  }
   check(request);
   return {
     steps: [
@@ -96,37 +136,57 @@ async function guidance(
 export async function review(
   env: NodeJS.ProcessEnv,
   send: typeof fetch = fetch,
+  signal?: AbortSignal,
 ) {
   const r: Request = JSON.parse(env.KR_REQUEST!);
   check(r);
-  const endpoint = env.BUILDKITE_AGENT_ENDPOINT?.replace(/\/+$/, "");
+  const endpoint = env.BUILDKITE_AGENT_ENDPOINT?.replace(/\/+$/, "") ?? "";
   if (!endpoint || !env.BUILDKITE_AGENT_ACCESS_TOKEN)
     throw Error("Review requires the Buildkite agent endpoint and job token");
   let token = jwt(env);
-  async function github(path: string, body?: unknown, diff = false) {
+  async function github(path: string, body?: unknown, mode?: "diff" | "patch") {
     const res = await send(`https://api.github.com${path}`, {
-      method: body ? "POST" : "GET",
+      method: mode === "patch" ? "PATCH" : body ? "POST" : "GET",
+      signal: mode === "patch" ? AbortSignal.timeout(5000) : signal,
       headers: {
         Authorization: `Bearer ${token}`,
-        Accept: diff
-          ? "application/vnd.github.diff"
-          : "application/vnd.github+json",
+        Accept:
+          mode === "diff"
+            ? "application/vnd.github.diff"
+            : "application/vnd.github+json",
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
     });
     if (res.status === 404 && path.includes("/contents/")) return null;
     if (!res.ok) throw Error(`GitHub request failed: ${res.status}`);
-    return diff ? res.text() : res.json();
+    return mode === "diff" ? res.text() : res.json();
   }
-  token = (
-    await github(`/app/installations/${r.installation}/access_tokens`, {})
-  ).token;
+  if (r.appId && String(r.appId) !== env.KR_APP)
+    return "Skipped another app's check";
+  const app = await github("/app");
+  if (r.slug && r.slug !== app.slug.toLowerCase())
+    return "Skipped another reviewer";
+  const installation = await github(
+    `/app/installations/${r.installation}/access_tokens`,
+    {},
+  );
+  token = installation.token;
   const path = `/repos/${r.repo}/pulls/${r.number}`;
   const everyone = env.KR_EVERYONE === "true";
   const canApprove = env.KR_APPROVE === "true";
+  async function canWrite(login: string) {
+    const access = await github(
+      `/repos/${r.repo}/collaborators/${encodeURIComponent(login)}/permission`,
+    );
+    return access.permission === "write" || access.permission === "admin";
+  }
+  if (r.actor && !(await canWrite(r.actor)))
+    return "Skipped untrusted requester";
   async function current() {
     const pr = await github(path);
+    // An issue_comment delivery does not include the PR head.
+    r.sha ??= pr.head.sha;
     if (pr.state !== "open" || pr.draft || pr.head.sha !== r.sha) return null;
     let trusted = false;
     if (
@@ -135,31 +195,150 @@ export async function review(
       pr.head.repo?.id === pr.base.repo.id &&
       pr.user?.login
     ) {
-      const access = await github(
-        `/repos/${r.repo}/collaborators/${encodeURIComponent(pr.user.login)}/permission`,
-      );
-      trusted = access.permission === "write" || access.permission === "admin";
+      trusted = await canWrite(pr.user.login);
     }
     return { trusted };
   }
   const pr = await current();
   if (!pr) return "Skipped outdated pull request";
   if (!everyone && !pr.trusted) return "Skipped untrusted pull request";
-  const diff = await github(path, undefined, true);
-  if (!diff.trim() || diff.length > 120000)
-    throw Error("Empty or oversized diff");
-  const policy = env.KR_POLICY;
-  if (policy && !repository.test(policy))
-    throw Error("Invalid policy repository");
-  const shared = policy ? await guidance(github, policy, true) : "";
-  const project = await guidance(github, r.repo, false);
+  const checks = `/repos/${r.repo}/check-runs`;
+  const details = env.BUILDKITE_BUILD_URL;
+  const run =
+    installation.permissions?.checks === "write"
+      ? await github(checks, {
+          name: checkName,
+          head_sha: r.sha,
+          external_id: `kitereviewer:${r.number}`,
+          status: "in_progress",
+          details_url:
+            details && env.BUILDKITE_JOB_ID
+              ? `${details}#${env.BUILDKITE_JOB_ID}`
+              : details,
+          output: {
+            title: "Review in progress",
+            summary: `Pull request #${r.number} (${r.trigger ?? "automatic"}).`,
+          },
+        })
+      : null;
+  if (!run)
+    console.warn(
+      "Enable Checks: read and write for this GitHub App installation to report review status.",
+    );
+  async function finish(conclusion: string, title: string) {
+    if (run)
+      await github(
+        `${checks}/${run.id}`,
+        {
+          status: "completed",
+          conclusion,
+          output: {
+            title,
+            summary: `${title} for PR #${r.number}. Check success means the review completed, regardless of approval.`,
+          },
+        },
+        "patch",
+      );
+  }
+  let outcome;
+  try {
+    outcome = await submit(pr.trusted);
+  } catch (error) {
+    if (signal?.aborted) await finish("cancelled", "Review cancelled");
+    else await finish("failure", "Review failed");
+    throw error;
+  }
+  await finish(
+    outcome.startsWith("Skipped") ? "skipped" : "success",
+    outcome === "APPROVE"
+      ? "Review submitted: approved"
+      : outcome === "COMMENT"
+        ? "Review submitted: commented"
+        : outcome,
+  );
+  return outcome;
+
+  async function submit(trusted: boolean) {
+    const diff = await github(path, undefined, "diff");
+    if (!diff.trim() || diff.length > 120000)
+      throw Error("Empty or oversized diff");
+    const policy = env.KR_POLICY;
+    if (policy && !repository.test(policy))
+      throw Error("Invalid policy repository");
+    const shared = policy ? await guidance(github, policy, true) : "";
+    const project = await guidance(github, r.repo, false);
+    const previous: { body: string; state: string; commit_id: string }[] = [];
+    for (let page = 1; ; page++) {
+      const reviews = await github(`${path}/reviews?per_page=100&page=${page}`);
+      for (const item of reviews) {
+        if (
+          item.user?.login === `${app.slug}[bot]` &&
+          item.body &&
+          ["COMMENTED", "APPROVED", "CHANGES_REQUESTED"].includes(item.state)
+        ) {
+          previous.push({
+            body: item.body,
+            state: item.state,
+            commit_id: item.commit_id,
+          });
+        }
+      }
+      if (reviews.length < 100) break;
+    }
+    const history = previous
+      .map((item) => item.body)
+      .join("\n\n")
+      .slice(-24000);
+    const content = history
+      ? `Previous reviews:\n${history}\n\nCurrent diff:\n${diff}`
+      : diff;
+    const { body, clean } = await assess(
+      env,
+      send,
+      endpoint,
+      `${builtInPolicy}\n${shared}\n${project}`,
+      content,
+      signal,
+    );
+    if (!body.trim() && !previous.length) throw Error("Invalid model response");
+    const latest = await current();
+    if (!latest) return "Skipped outdated pull request";
+    if (!everyone && !latest.trusted) return "Skipped untrusted pull request";
+    const event =
+      canApprove && clean && trusted && latest.trusted ? "APPROVE" : "COMMENT";
+    if (
+      event === "APPROVE"
+        ? previous.some(
+            (item) => item.state === "APPROVED" && item.commit_id === r.sha,
+          )
+        : !body.trim() ||
+          previous.some((item) => item.body.trim() === body.trim())
+    )
+      return "Nothing new to post";
+    await github(`${path}/reviews`, {
+      body: body.trim() || "No outstanding findings.",
+      event,
+      commit_id: r.sha,
+    });
+    return event;
+  }
+}
+
+async function assess(
+  env: NodeJS.ProcessEnv,
+  send: typeof fetch,
+  endpoint: string,
+  system: string,
+  input: string,
+  signal?: AbortSignal,
+) {
   const model = env.KR_MODEL!;
   const claude = provider(model) === "Anthropic";
   const pathToModel = claude ? "anthropic/v1/messages" : "openai/v1/responses";
-  const system = `${builtInPolicy}\n${shared}\n${project}`;
-  const user = { role: "user", content: diff };
+  const user = { role: "user", content: input };
   const response = await send(`${endpoint}/ai/${pathToModel}`, {
     method: "POST",
+    signal,
     headers: {
       Authorization: `${claude ? "Token" : "Bearer"} ${env.BUILDKITE_AGENT_ACCESS_TOKEN}`,
       "Content-Type": "application/json",
@@ -212,13 +391,7 @@ export async function review(
   )
     throw Error("No completed model review");
   const { body, clean } = JSON.parse(content[0].text);
-  if (typeof body !== "string" || !body.trim() || typeof clean !== "boolean")
+  if (typeof body !== "string" || typeof clean !== "boolean")
     throw Error("Invalid model response");
-  const latest = await current();
-  if (!latest) return "Skipped outdated pull request";
-  if (!everyone && !latest.trusted) return "Skipped untrusted pull request";
-  const event =
-    canApprove && clean && pr.trusted && latest.trusted ? "APPROVE" : "COMMENT";
-  await github(`${path}/reviews`, { body, event, commit_id: r.sha });
-  return event;
+  return { body, clean };
 }

@@ -20,7 +20,7 @@ For [live setup](#live-setup-is-experimental), you also need:
 
 ## Try it
 
-Choose **Try the demo** in the [wizard](https://zhming0.github.io/kitereviewer/). Name your reviewer, accept the defaults, confirm and click **Run sample PR**. The demo shows a simulated review without contacting Buildkite, GitHub APIs or a model provider. Choose **View reviewers** to edit or upgrade the reviewer. Reload to reset the demo.
+Choose **Try the demo** in the [wizard](https://zhming0.github.io/kitereviewer/). Name your reviewer, accept the defaults, confirm and click **Run sample PR**. The demo shows a simulated review without contacting Buildkite, GitHub APIs or a model provider. Choose **View reviewers** to edit your reviewer or try upgrading Scout, an example installation. Reload to reset the demo.
 
 ## Live setup is experimental
 
@@ -40,7 +40,13 @@ Reconnect from any machine to edit existing reviewers, including ones created by
 
 ## Who can trigger reviews?
 
-KiteReviewer reviews non-draft PRs when opened, reopened or marked ready, and optionally on new commits. Mentions and reviewer requests do not trigger reviews. Review results appear on the PR. Build status is available in Buildkite only.
+KiteReviewer reviews non-draft PRs when opened, reopened or marked ready, and optionally on new commits. People with write access can request another review in three ways:
+
+- Start a PR conversation comment with `@your-app-slug review`. Use the slug from the GitHub App URL. `@your-app-slug[bot] review` also works.
+- Choose **Re-run** on the **KiteReviewer review** Check for the current commit.
+- Request the bot as a reviewer if GitHub offers it. GitHub doesn't reliably list third-party Apps in the picker. In **Review rules**, set **Also review requests for** to a GitHub username or `org/team` to trigger the bot alongside a person or team. GitHub still notifies them and their request stays open.
+
+All three paths respect the PR eligibility rules below. The Check links to the Buildkite review job. Success means the review finished, even if it found problems. The model receives up to 24,000 characters of this bot’s previous reviews on the PR to avoid repeating findings. Empty follow-ups and exact duplicate comments finish quietly. The Check is separate from approval; keep human review requirements in place.
 
 Choose repositories when you install the GitHub App. In **Review rules**, choose whose PRs to review:
 
@@ -51,7 +57,9 @@ Choose repositories when you install the GitHub App. In **Review rules**, choose
 
 Reviewers running `2026.12.17-1045358` or earlier have no contributor checks. Upgrade the reviewer to enable them. Rolling back to those versions removes the checks.
 
-Reload the site and reconnect to check for releases. Choose **Upgrade** on a reviewer, inspect **Image changes**, then confirm. Both pipelines pin the selected version. **Roll back** returns to the previous image while keeping subsequent settings edits. Unknown commands, mixed versions and stale previews require inspection before updating. If a write fails, check both pipelines before retrying. Demo reviewers start on an older simulated release so you can try both actions from **View reviewers**.
+Reload the site and reconnect to check for releases. Choose **Upgrade** on a reviewer, inspect **Image changes**, then confirm. Both pipelines pin the selected version. **Roll back** returns to the previous image while keeping compatible settings edits. Unknown commands, mixed versions and stale previews require inspection before updating. If a write fails, check both pipelines and the trigger before retrying.
+
+For installations on `2026.12.17-1061221` or earlier, the upgrade expands the managed Buildkite trigger. If you customized its filter, update it yourself to accept `pull_request`, `issue_comment` and `check_run` events. In the GitHub App’s **Permissions & events**, grant **Issues: Read-only** and **Checks: Read and write**. Subscribe to **Issue comment**, **Check run** and **Pull request**. Each installation owner must approve the new permissions. Automatic reviews continue without Checks until approved. Rolling back does not revoke GitHub permissions.
 
 For local 0.1.0 and 0.2.0 images, keep the previous image on agents for rollback. Upgrading 0.1.0 switches the review job to Buildkite Model Providers. Keep the original OpenAI secret while you need rollback to 0.1.0. The installer never deletes it.
 
