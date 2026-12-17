@@ -239,8 +239,9 @@
     </p>
     <h3>What your model provider receives</h3>
     <p>
-      Buildkite sends {selectedProvider} the diff, these instructions and up to 24,000
-      characters of the bot’s previous reviews on this PR. It also sends guidance
+      Pi can send {selectedProvider} the diff and other files it reads from the
+      repository. Buildkite also sends these instructions, up to 24,000 characters
+      of the bot’s previous reviews on this PR and guidance
       from the default branches, in this order:
     </p>
     {#if settings.policy}
@@ -945,7 +946,7 @@
           <p>
             Enable {provider(settings.model)} in Buildkite Model Providers. {provider(
               settings.model,
-            )} receives diffs, prior bot reviews and guidance. Builds and requests
+            )} receives diffs, source files, prior bot reviews and guidance. Builds and requests
             may incur charges.
           </p>
         {:else if pending}

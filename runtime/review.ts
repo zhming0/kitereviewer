@@ -1,6 +1,7 @@
 import { sign } from "node:crypto";
 import { builtInPolicy } from "../shared/policy.ts";
-import { provider, repository } from "../shared/settings.ts";
+import { repository } from "../shared/settings.ts";
+import { assess } from "./agent.ts";
 
 const checkName = "KiteReviewer review";
 type Request = {
@@ -137,30 +138,27 @@ export async function review(
   env: NodeJS.ProcessEnv,
   send: typeof fetch = fetch,
   signal?: AbortSignal,
+  runAgent = assess,
 ) {
   const r: Request = JSON.parse(env.KR_REQUEST!);
   check(r);
-  const endpoint = env.BUILDKITE_AGENT_ENDPOINT?.replace(/\/+$/, "") ?? "";
-  if (!endpoint || !env.BUILDKITE_AGENT_ACCESS_TOKEN)
+  if (!env.BUILDKITE_AGENT_ENDPOINT || !env.BUILDKITE_AGENT_ACCESS_TOKEN)
     throw Error("Review requires the Buildkite agent endpoint and job token");
   let token = jwt(env);
-  async function github(path: string, body?: unknown, mode?: "diff" | "patch") {
+  async function github(path: string, body?: unknown, mode?: "patch") {
     const res = await send(`https://api.github.com${path}`, {
       method: mode === "patch" ? "PATCH" : body ? "POST" : "GET",
       signal: mode === "patch" ? AbortSignal.timeout(5000) : signal,
       headers: {
         Authorization: `Bearer ${token}`,
-        Accept:
-          mode === "diff"
-            ? "application/vnd.github.diff"
-            : "application/vnd.github+json",
+        Accept: "application/vnd.github+json",
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
     });
     if (res.status === 404 && path.includes("/contents/")) return null;
     if (!res.ok) throw Error(`GitHub request failed: ${res.status}`);
-    return mode === "diff" ? res.text() : res.json();
+    return res.json();
   }
   if (r.appId && String(r.appId) !== env.KR_APP)
     return "Skipped another app's check";
@@ -197,7 +195,7 @@ export async function review(
     ) {
       trusted = await canWrite(pr.user.login);
     }
-    return { trusted };
+    return { trusted, base: pr.base.sha };
   }
   const pr = await current();
   if (!pr) return "Skipped outdated pull request";
@@ -242,7 +240,7 @@ export async function review(
   }
   let outcome;
   try {
-    outcome = await submit(pr.trusted);
+    outcome = await submit(pr.trusted, pr.base);
   } catch (error) {
     if (signal?.aborted) await finish("cancelled", "Review cancelled");
     else await finish("failure", "Review failed");
@@ -258,10 +256,7 @@ export async function review(
   );
   return outcome;
 
-  async function submit(trusted: boolean) {
-    const diff = await github(path, undefined, "diff");
-    if (!diff.trim() || diff.length > 120000)
-      throw Error("Empty or oversized diff");
+  async function submit(trusted: boolean, base: string) {
     const policy = env.KR_POLICY;
     if (policy && !repository.test(policy))
       throw Error("Invalid policy repository");
@@ -289,27 +284,23 @@ export async function review(
       .map((item) => item.body)
       .join("\n\n")
       .slice(-24000);
-    const content = history
-      ? `Previous reviews:\n${history}\n\nCurrent diff:\n${diff}`
-      : diff;
     const system = `${builtInPolicy}\n${shared}\n${project}`;
-    let assessment = await assess(env, send, endpoint, system, content, signal);
-    if (!previous.length && !assessment.body.trim()) {
-      console.warn("Empty first review. Retrying the model once.");
-      assessment = await assess(
-        env,
-        send,
-        endpoint,
-        `${system}\nThis is the first review. Include a non-empty body. If you found no issues, say so.`,
-        content,
-        signal,
-      );
-      if (!assessment.body.trim())
-        throw Error("Empty first review after retry");
-    }
-    const { body, clean } = assessment;
+    const { body, clean } = await runAgent(
+      env,
+      {
+        repo: r.repo,
+        number: r.number,
+        head: r.sha!,
+        base,
+        token,
+        system,
+        history,
+      },
+      signal,
+    );
+    signal?.throwIfAborted();
     const latest = await current();
-    if (!latest) return "Skipped outdated pull request";
+    if (!latest || latest.base !== base) return "Skipped outdated pull request";
     if (!everyone && !latest.trusted) return "Skipped untrusted pull request";
     const event =
       canApprove && clean && trusted && latest.trusted ? "APPROVE" : "COMMENT";
@@ -329,76 +320,4 @@ export async function review(
     });
     return event;
   }
-}
-
-async function assess(
-  env: NodeJS.ProcessEnv,
-  send: typeof fetch,
-  endpoint: string,
-  system: string,
-  input: string,
-  signal?: AbortSignal,
-) {
-  const model = env.KR_MODEL!;
-  const claude = provider(model) === "Anthropic";
-  const pathToModel = claude ? "anthropic/v1/messages" : "openai/v1/responses";
-  const user = { role: "user", content: input };
-  const response = await send(`${endpoint}/ai/${pathToModel}`, {
-    method: "POST",
-    signal,
-    headers: {
-      Authorization: `${claude ? "Token" : "Bearer"} ${env.BUILDKITE_AGENT_ACCESS_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(
-      claude
-        ? {
-            model,
-            system,
-            messages: [user],
-            max_tokens: 4096,
-            output_config: {
-              format: {
-                type: "json_schema",
-                schema: {
-                  type: "object",
-                  properties: {
-                    body: { type: "string" },
-                    clean: { type: "boolean" },
-                  },
-                  required: ["body", "clean"],
-                  additionalProperties: false,
-                },
-              },
-            },
-          }
-        : {
-            model,
-            store: false,
-            text: { format: { type: "json_object" } },
-            input: [{ role: "system", content: system }, user],
-          },
-    ),
-  });
-  if (!response.ok)
-    throw Error(
-      `Buildkite ${provider(model)} request failed: ${response.status}. Check the model ID, Model Providers and ai_proxy access.`,
-    );
-  const result = await response.json();
-  const message = claude
-    ? result
-    : result.output?.find((item: { type: string }) => item.type === "message");
-  const content = message?.content;
-  if (
-    (claude
-      ? result.stop_reason !== "end_turn"
-      : result.status !== "completed") ||
-    content?.length !== 1 ||
-    content[0].type !== (claude ? "text" : "output_text")
-  )
-    throw Error("No completed model review");
-  const { body, clean } = JSON.parse(content[0].text);
-  if (typeof body !== "string" || typeof clean !== "boolean")
-    throw Error("Invalid model response");
-  return { body, clean };
 }

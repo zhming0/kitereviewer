@@ -2,6 +2,7 @@
 set -euo pipefail
 
 docker buildx build --load -t kitereviewer:smoke .
+docker run --rm --network none kitereviewer:smoke /app/node_modules/.bin/pi --version
 result=$(docker run --rm -i --network none -w / kitereviewer:smoke bash -ec 'git --version >&2; test -s /etc/ssl/certs/ca-certificates.crt; node /app/runtime/index.ts webhook' <<< '{}')
 echo "$result"
 [[ "$result" == '{"steps":[]}' ]]

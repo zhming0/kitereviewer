@@ -7,13 +7,6 @@ import { defaults } from "../shared/settings.ts";
 import { builtInPolicy } from "../shared/policy.ts";
 import { route, review } from "../runtime/review.ts";
 
-const diff = `diff --git a/cart.ts b/cart.ts
---- a/cart.ts
-+++ b/cart.ts
-@@ -3 +3 @@
--  return subtotal >= 50 ? 0 : 5;
-+  return subtotal > 50 ? 0 : 5;`;
-
 const sample = {
   action: "opened",
   repository: { full_name: "northstar/store" },
@@ -23,7 +16,7 @@ const sample = {
     state: "open",
     draft: false,
     user: { login: "piper" },
-    base: { repo: { id: 1 } },
+    base: { repo: { id: 1 }, sha: "c".repeat(40) },
     head: { repo: { id: 1 }, sha: "a".repeat(40) },
   },
 };
@@ -222,11 +215,7 @@ for (const [approve, clean, change, expected] of [
   [true, false, "", "COMMENT"],
   [true, true, "push", null],
   [true, true, "close", null],
-  [true, true, "incomplete", null],
-  [true, false, "blank once", "COMMENT"],
-  [true, true, "always blank", null],
-  [true, true, "claude", "APPROVE"],
-  [true, true, "claude-truncated", null],
+  [true, true, "retarget", null],
   [true, true, "fork", null],
   [false, true, "read", null],
   [true, true, "forbidden", null],
@@ -238,7 +227,6 @@ for (const [approve, clean, change, expected] of [
   test(`approval=${approve}, clean=${clean}, change=${change || "none"}`, async () => {
     const request = route(sample, { KR_TARGET: "worker" }).steps[0].build.env;
     let reads = 0,
-      attempts = 0,
       post = null;
     const result = review(
       {
@@ -248,7 +236,7 @@ for (const [approve, clean, change, expected] of [
         KR_APPROVE: String(approve),
         KR_EVERYONE: change.startsWith("everyone-") ? "true" : undefined,
         KR_POLICY: "team/standards",
-        KR_MODEL: change.startsWith("claude") ? "claude-sonnet-5-5" : "gpt-4.1",
+        KR_MODEL: "gpt-4.1",
         BUILDKITE_AGENT_ENDPOINT: "https://agent.example.org/v3/",
         BUILDKITE_AGENT_ACCESS_TOKEN: "job-token",
       },
@@ -270,64 +258,6 @@ for (const [approve, clean, change, expected] of [
             ),
           );
           return Response.json({ token: "installation" });
-        }
-        if (url === "https://agent.example.org/v3/ai/anthropic/v1/messages") {
-          assert.equal(headers.get("Authorization"), "Token job-token");
-          const payload = JSON.parse(String(init?.body));
-          assert.equal(payload.model, "claude-sonnet-5-5");
-          assert.ok(payload.system.startsWith(builtInPolicy + "\n"));
-          assert.match(payload.system, /trusted policy.md/);
-          assert.deepEqual(payload.messages, [{ role: "user", content: diff }]);
-          return Response.json({
-            stop_reason: change === "claude" ? "end_turn" : "max_tokens",
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ clean, body: "feedback" }),
-              },
-            ],
-          });
-        }
-        if (url === "https://agent.example.org/v3/ai/openai/v1/responses") {
-          assert.equal(headers.get("Authorization"), "Bearer job-token");
-          assert.equal(init?.method, "POST");
-          const { model, input, text, store } = JSON.parse(String(init.body));
-          assert.equal(text.format.type, "json_object");
-          assert.equal(store, false);
-          assert.equal(model, "gpt-4.1");
-          assert.ok(input[0].content.startsWith(builtInPolicy + "\n"));
-          for (const name of [
-            "policy.md",
-            "skills/money/SKILL.md",
-            "AGENTS.md",
-            ".agents/skills/money/SKILL.md",
-          ])
-            assert.ok(input[0].content.includes("trusted " + name));
-          assert.equal(input[1].content, diff);
-          assert.ok(!input[0].content.includes(diff));
-          attempts++;
-          const blank =
-            change === "always blank" ||
-            (change === "blank once" && attempts === 1);
-          return Response.json({
-            status: change === "incomplete" ? "incomplete" : "completed",
-            output: [
-              { type: "reasoning" },
-              {
-                type: "message",
-                content: [
-                  {
-                    type: "output_text",
-                    text: JSON.stringify(
-                      blank
-                        ? { clean: true, body: " " }
-                        : { clean, body: "feedback" },
-                    ),
-                  },
-                ],
-              },
-            ],
-          });
         }
         assert.equal(headers.get("Authorization"), "Bearer installation");
         if (path === "/repos/northstar/store/collaborators/piper/permission") {
@@ -359,13 +289,13 @@ for (const [approve, clean, change, expected] of [
           return Response.json({});
         }
         assert.equal(path, "/repos/northstar/store/pulls/42");
-        if (headers.get("Accept")?.endsWith(".diff")) {
-          assert.ok(!["fork", "read", "forbidden"].includes(change));
-          return new Response(diff);
-        }
         reads++;
         return Response.json({
           ...sample.pull_request,
+          base:
+            reads === 2 && change === "retarget"
+              ? { ...sample.pull_request.base, sha: "d".repeat(40) }
+              : sample.pull_request.base,
           state: reads === 2 && change === "close" ? "closed" : "open",
           head: {
             repo: { id: change.endsWith("fork") ? 2 : 1 },
@@ -376,20 +306,25 @@ for (const [approve, clean, change, expected] of [
           },
         });
       },
+      undefined,
+      async (_, { system, head, base, token }) => {
+        assert.ok(!["fork", "read", "forbidden"].includes(change));
+        assert.equal(head, sample.pull_request.head.sha);
+        assert.equal(base, sample.pull_request.base.sha);
+        assert.equal(token, "installation");
+        assert.ok(system.startsWith(builtInPolicy + "\n"));
+        for (const name of [
+          "policy.md",
+          "skills/money/SKILL.md",
+          "AGENTS.md",
+          ".agents/skills/money/SKILL.md",
+        ])
+          assert.ok(system.includes("trusted " + name));
+        return { clean, body: "feedback" };
+      },
     );
     if (change === "forbidden") {
       await assert.rejects(result, /GitHub request failed: 403/);
-      assert.equal(post, null);
-      return;
-    }
-    if (change === "always blank") {
-      await assert.rejects(result, /empty/i);
-      assert.equal(attempts, 2);
-      assert.equal(post, null);
-      return;
-    }
-    if (change === "incomplete" || change === "claude-truncated") {
-      await assert.rejects(result, /No completed model review/);
       assert.equal(post, null);
       return;
     }

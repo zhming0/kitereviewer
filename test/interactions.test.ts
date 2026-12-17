@@ -144,8 +144,6 @@ for (const [scenario, event, expected] of [
               permission: scenario === "read-only requester" ? "read" : "write",
             });
           case "/repos/acme/shop/pulls/12":
-            if (new Headers(init?.headers).get("Accept")?.endsWith(".diff"))
-              return new Response("current change");
             return Response.json(
               assessed && scenario === "moved"
                 ? { ...pr, head: { sha: "b".repeat(40) } }
@@ -181,41 +179,32 @@ for (const [scenario, event, expected] of [
             });
             posted = true;
             return Response.json({});
-          case "/ai/openai/v1/responses": {
-            assert.ok(started);
-            assessed = true;
-            assert.match(
-              body.input[1].content,
-              /Earlier finding[\s\S]*current change/,
-            );
-            assert.doesNotMatch(body.input[1].content, /unrelated|@Scout/);
-            if (scenario === "model failure")
-              return new Response(null, { status: 503 });
-            if (scenario === "cancelled") {
-              controller.abort();
-              init?.signal?.throwIfAborted();
-            }
-            const text = JSON.stringify({
-              clean: false,
-              body:
-                scenario === "duplicate"
-                  ? previous.body
-                  : scenario === "empty repeat"
-                    ? ""
-                    : "New finding",
-            });
-            return Response.json({
-              status: "completed",
-              output: [
-                { type: "message", content: [{ type: "output_text", text }] },
-              ],
-            });
-          }
           default:
             throw Error(pathname);
         }
       },
       controller.signal,
+      async (_, { history, head }, signal) => {
+        assert.ok(started);
+        assessed = true;
+        assert.equal(head, sha);
+        assert.match(history, /Earlier finding/);
+        assert.doesNotMatch(history, /unrelated|@Scout/);
+        if (scenario === "model failure") throw Error("503");
+        if (scenario === "cancelled") {
+          controller.abort();
+          signal?.throwIfAborted();
+        }
+        return {
+          clean: false,
+          body:
+            scenario === "duplicate"
+              ? previous.body
+              : scenario === "empty repeat"
+                ? ""
+                : "New finding",
+        };
+      },
     );
     if (expected === "failure") await assert.rejects(result, /503/);
     else if (expected === "cancelled") await assert.rejects(result, /abort/i);
