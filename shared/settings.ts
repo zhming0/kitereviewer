@@ -1,8 +1,14 @@
-export const models = ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"];
+export const modelId = /^[a-zA-Z0-9][\w.:\-]{0,127}$/;
+export function provider(model: string) {
+  return model.startsWith("claude-") ? "Anthropic" : "OpenAI";
+}
+export function supportsClaude(version: string) {
+  return newer(version, "2026.12.17-1053933");
+}
 export const defaults = {
   name: "",
   cluster: "",
-  model: models[0],
+  model: "gpt-5.4-mini",
   policy: "",
   everyone: false,
   updates: true,
@@ -11,6 +17,7 @@ export const defaults = {
 export type Settings = typeof defaults;
 export type Reviewer = Settings & {
   id: string;
+  appId: string;
   revision: string;
   version: string;
   previous?: string;
@@ -33,13 +40,14 @@ export const repository = /^[a-zA-Z0-9_\-]+\/(?!\.{1,2}$)[\w.\-]+$/;
 export function supportsTrust(version: string) {
   return newer(version, "2026.12.17-1045358");
 }
-export function validate(s: Settings) {
+export function validate(s: Settings, version: string) {
   if (
     typeof s.name !== "string" ||
     typeof s.cluster !== "string" ||
     !/^[a-zA-Z0-9][\w -]{1,33}$/.test(s.name) ||
     !/^[\w-]+$/.test(s.cluster) ||
-    !models.includes(s.model) ||
+    typeof s.model !== "string" ||
+    !modelId.test(s.model) ||
     typeof s.policy !== "string" ||
     (s.policy && !repository.test(s.policy)) ||
     typeof s.everyone !== "boolean" ||
@@ -47,4 +55,8 @@ export function validate(s: Settings) {
     typeof s.approve !== "boolean"
   )
     throw Error("Check reviewer name, cluster, model and policy repository.");
+  if (provider(s.model) === "Anthropic" && !supportsClaude(version))
+    throw Error(
+      "Reviewer runtime requires OpenAI. Upgrade before choosing Anthropic or switch to OpenAI before rolling back.",
+    );
 }

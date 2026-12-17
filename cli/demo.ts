@@ -81,6 +81,15 @@ export async function simulate(api: Api, org: string, id: string) {
         });
       if (path.includes("/contents/"))
         return new Response(null, { status: 404 });
+      const text = JSON.stringify({
+        clean: false,
+        body: "cart.ts:3 · A $50 cart now pays $5 shipping. Keep >= so orders at the free shipping threshold still qualify.",
+      });
+      if (path === "/v3/ai/anthropic/v1/messages")
+        return Response.json({
+          stop_reason: "end_turn",
+          content: [{ type: "text", text }],
+        });
       if (path === "/v3/ai/openai/v1/responses")
         return Response.json({
           status: "completed",
@@ -90,10 +99,7 @@ export async function simulate(api: Api, org: string, id: string) {
               content: [
                 {
                   type: "output_text",
-                  text: JSON.stringify({
-                    clean: false,
-                    body: "cart.ts:3 · A $50 cart now pays $5 shipping. Keep >= so orders at the free shipping threshold still qualify.",
-                  }),
+                  text,
                 },
               ],
             },

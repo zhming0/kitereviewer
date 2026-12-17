@@ -121,7 +121,7 @@ export async function begin(
   origin: string,
   version: string,
 ) {
-  validate(s);
+  validate(s, version);
   if (!supportsTrust(version))
     throw Error(
       "Reviewer setup requires an image with contributor checks. Restart after the next release.",
@@ -241,11 +241,21 @@ function read(pair: Pipeline[], id: string) {
     approve: bool(r.KR_APPROVE),
     updates: bool(h.KR_UPDATES),
   };
-  validate(settings);
+  validate(settings, version);
   const revision = createHash("sha256")
     .update(JSON.stringify(docs.map((d) => d.p.configuration)))
     .digest("hex");
-  return { docs, reviewer: { ...settings, id, revision, version, previous } };
+  return {
+    docs,
+    reviewer: {
+      ...settings,
+      id,
+      appId: String(r.KR_APP),
+      revision,
+      version,
+      previous,
+    },
+  };
 }
 
 export async function changeRuntime(
@@ -268,6 +278,7 @@ export async function changeRuntime(
     (action === "upgrade" && !newer(latest, reviewer.version))
   )
     throw Error("Settings changed. Reload before updating.");
+  validate(reviewer, target);
   for (const { doc, role, index } of docs) {
     const path = ["steps", index];
     doc.setIn([...path, "command"], runtimeCommand(role, target));
@@ -333,7 +344,7 @@ export async function discover(api: Api, org: string, edit?: Reviewer) {
       );
     reviewers.push(reviewer);
     if (edit?.id === id) {
-      validate(edit);
+      validate(edit, reviewer.version);
       if (
         edit.revision !== reviewer.revision ||
         edit.name !== reviewer.name ||

@@ -14,7 +14,7 @@ The webhook pipeline decides whether to request a review. The review pipeline ru
 
 Tag both pipelines with a shared installation identifier and their roles. Discover them through Buildkite and read versioned, non-secret settings from the YAML Steps editor’s top-level `env`. Keep the model and policy repository on the review pipeline and event preferences on the webhook pipeline. GitHub owns repository selection.
 
-Show the proposed changes before saving. Preserve unrelated edits and flag unfamiliar configurations. Store the GitHub App private key in [Buildkite Secrets](https://buildkite.com/docs/apis/rest-api/clusters/secrets), scoped to review jobs. Reviews use the job token to call [Buildkite’s OpenAI provider](https://buildkite.com/docs/apis/model-providers/openai). The editor never needs a model API key.
+Show the proposed changes before saving. Preserve unrelated edits and flag unfamiliar configurations. Store the GitHub App private key in [Buildkite Secrets](https://buildkite.com/docs/apis/rest-api/clusters/secrets), scoped to review jobs. Reviews use the job token to call Buildkite’s [Anthropic](https://buildkite.com/docs/apis/model-providers/anthropic) provider for `claude-` IDs and [OpenAI](https://buildkite.com/docs/apis/model-providers/openai) otherwise. The editor never needs a model API key.
 
 ## Customization without a fork
 

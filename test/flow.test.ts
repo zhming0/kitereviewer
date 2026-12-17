@@ -65,6 +65,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   assert.equal(parse(hook.configuration).steps[0].secrets, undefined);
   worker.configuration += "\n# maintained by the user\nnotify: []\n";
   const original = (await discover(api, "org"))!.reviewers[0];
+  assert.equal(original.appId, "19");
   assert.equal(original.everyone, false);
   assert.match(step.command, /-e KR_EVERYONE /);
   await discover(api, "org", {
@@ -123,7 +124,20 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   }
   const legacy = (await discover(api, "org"))!;
   assert.match(legacy.warnings[0], /including forks/);
+  await assert.rejects(
+    discover(api, "org", {
+      ...legacy.reviewers[0],
+      model: "claude-sonnet-5-5",
+    }),
+    /Upgrade/,
+  );
   await changeRuntime(api, "org", legacy.reviewers[0], "upgrade", latest);
+  await discover(api, "org", { ...(await get()), model: "claude-sonnet-5-5" });
+  assert.equal((await get()).model, "claude-sonnet-5-5");
+  await assert.rejects(
+    changeRuntime(api, "org", await get(), "rollback", latest),
+    /OpenAI/,
+  );
   assert.equal((await get()).everyone, false);
   assert.equal(parse(worker.configuration).env.KR_EVERYONE, "false");
   assert.match(parse(worker.configuration).steps[0].command, /-e KR_EVERYONE /);
@@ -162,6 +176,8 @@ for (const [approve, clean, change, expected] of [
   [true, true, "push", null],
   [true, true, "close", null],
   [true, true, "incomplete", null],
+  [true, true, "claude", "APPROVE"],
+  [true, true, "claude-truncated", null],
   [true, true, "fork", null],
   [false, true, "read", null],
   [true, true, "forbidden", null],
@@ -182,7 +198,7 @@ for (const [approve, clean, change, expected] of [
         KR_APPROVE: String(approve),
         KR_EVERYONE: change.startsWith("everyone-") ? "true" : undefined,
         KR_POLICY: "team/standards",
-        KR_MODEL: "gpt-4.1",
+        KR_MODEL: change.startsWith("claude") ? "claude-sonnet-5-5" : "gpt-4.1",
         BUILDKITE_AGENT_ENDPOINT: "https://agent.example.org/v3/",
         BUILDKITE_AGENT_ACCESS_TOKEN: "job-token",
       },
@@ -203,6 +219,22 @@ for (const [approve, clean, change, expected] of [
             ),
           );
           return Response.json({ token: "installation" });
+        }
+        if (url === "https://agent.example.org/v3/ai/anthropic/v1/messages") {
+          assert.equal(headers.get("Authorization"), "Token job-token");
+          const payload = JSON.parse(String(init?.body));
+          assert.equal(payload.model, "claude-sonnet-5-5");
+          assert.match(payload.system, /trusted policy.md/);
+          assert.deepEqual(payload.messages, [{ role: "user", content: diff }]);
+          return Response.json({
+            stop_reason: change === "claude" ? "end_turn" : "max_tokens",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ clean, body: "feedback" }),
+              },
+            ],
+          });
         }
         if (url === "https://agent.example.org/v3/ai/openai/v1/responses") {
           assert.equal(headers.get("Authorization"), "Bearer job-token");
@@ -288,7 +320,7 @@ for (const [approve, clean, change, expected] of [
       assert.equal(post, null);
       return;
     }
-    if (change === "incomplete") {
+    if (change === "incomplete" || change === "claude-truncated") {
       await assert.rejects(result, /No completed model review/);
       assert.equal(post, null);
       return;

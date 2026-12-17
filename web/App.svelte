@@ -16,7 +16,9 @@
   } from "@lucide/svelte";
   import {
     defaults,
-    models,
+    modelId,
+    provider,
+    supportsClaude,
     image,
     newer,
     supportsTrust,
@@ -34,6 +36,9 @@
   let latest = "",
     notice = "";
   let operation: "upgrade" | "rollback" | undefined;
+  let custom = false;
+  let selectedProvider: keyof typeof MODEL_IDS = provider(defaults.model);
+  $: claudeAvailable = supportsClaude(original?.version ?? latest);
   $: target = operation === "rollback" ? original?.previous : latest;
   let demo: boolean | undefined,
     code = "",
@@ -49,7 +54,7 @@
   let result: { post: { body: string }; diff: string } | undefined;
   const steps = ["Workspace", "Review rules", "Confirm"];
   const rows = {
-    model: "OpenAI model",
+    model: "Review model",
     policy: "Shared policy",
     everyone: "Include external PRs",
     updates: "Review new commits",
@@ -92,6 +97,9 @@
   }
   function start(existing?: Reviewer) {
     operation = undefined;
+    selectedProvider = provider(existing?.model ?? defaults.model);
+    custom =
+      !!existing && !MODEL_IDS[selectedProvider].includes(existing.model);
     notice = "";
     original = existing;
     settings = existing
@@ -219,14 +227,22 @@
           ? "Get started"
           : step === 0
             ? "Workspace"
-            : operation
-              ? "Runtime"
-              : original
-                ? "Edit reviewer"
-                : "New reviewer"}
+            : step >= 5
+              ? "Remove reviewer"
+              : operation
+                ? "Runtime"
+                : original
+                  ? "Edit reviewer"
+                  : "New reviewer"}
       </small>
       {#if !org}<h2>KiteReviewer</h2>
         <p>Create and manage your GitHub review bot with Buildkite.</p>
+      {:else if step >= 5}<h2>{original?.name}</h2>
+        <p>
+          {orgs.find((o) => o.slug === org)?.name} · {clusters.find(
+            (c) => c.id === settings.cluster,
+          )?.name ?? settings.cluster}
+        </p>
       {:else if operation}<h2>{original?.name}</h2>
         <p>
           {operation === "upgrade" ? "Upgrade" : "Roll back"} the runtime for both
@@ -300,7 +316,7 @@
         e.preventDefault();
         if (!org) return;
         if (step === 3) run(save);
-        else step++;
+        else if (step === 1 || step === 2) step++;
       }}
     >
       <fieldset disabled={busy}>
@@ -359,6 +375,17 @@
                 </span><Settings2 size={18} /> Edit
               </button>
               <div class="runtime">
+                <button
+                  class="plain remove"
+                  type="button"
+                  aria-label={`How to remove ${r.name}`}
+                  onclick={() => {
+                    start(r);
+                    step = 5;
+                  }}
+                >
+                  How to remove
+                </button>
                 <span>
                   Runtime {r.version}{latest === r.version
                     ? " · Up to date"
@@ -370,13 +397,15 @@
                   >
                     Upgrade <ArrowRight size={14} />
                   </button>{/if}
-                {#if r.previous}<button
+                {#if r.previous && (provider(r.model) !== "Anthropic" || supportsClaude(r.previous))}<button
                     class="plain"
                     type="button"
                     onclick={() => preview(r, "rollback")}
                   >
                     Roll back
-                  </button>{/if}
+                  </button>{:else if r.previous}<span>
+                    Switch to OpenAI before rolling back.
+                  </span>{/if}
               </div>
             </div>{/each}
           {#if clusters.length && latest}<button
@@ -425,11 +454,67 @@
             Review non-draft pull requests when opened, reopened or marked
             ready.
           </p>
-          <label>
-            OpenAI model via Buildkite<select bind:value={settings.model}>
-              {#each models as model}<option>{model}</option>{/each}
-            </select>
-          </label>
+          <div class="model-fields">
+            <label>
+              Buildkite provider
+              <select
+                value={selectedProvider}
+                onchange={(e) => {
+                  settings.model =
+                    e.currentTarget.value === "Anthropic"
+                      ? "claude-sonnet-5-5"
+                      : defaults.model;
+                  selectedProvider = provider(settings.model);
+                  if (original && provider(original.model) === selectedProvider)
+                    settings.model = original.model;
+                  custom = !MODEL_IDS[selectedProvider].includes(
+                    settings.model,
+                  );
+                }}
+              >
+                <option>OpenAI</option><option disabled={!claudeAvailable}>
+                  Anthropic
+                </option>
+              </select>
+            </label>
+            <label>
+              Model
+              <select
+                value={custom ? "" : settings.model}
+                onchange={(e) => {
+                  settings.model = e.currentTarget.value;
+                  custom = !settings.model;
+                }}
+              >
+                {#each MODEL_IDS[selectedProvider] as id}<option value={id}>
+                    {id}
+                  </option>{/each}
+                <option value="">Enter a model ID…</option>
+              </select>
+            </label>
+          </div>
+          {#if custom}
+            <label>
+              Model ID<input
+                required
+                pattern={modelId.source}
+                bind:value={settings.model}
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+          {/if}
+          {#if settings.model && provider(settings.model) !== selectedProvider}
+            <p role="alert">
+              Choose {provider(settings.model)} for this model ID.
+            </p>
+          {:else if !claudeAvailable}<em>
+              Upgrade the reviewer to use Anthropic.
+            </em>
+          {:else}<em>
+              The pi-ai catalog includes models your organization may not have
+              enabled.
+            </em>{/if}
           <label>
             Shared policy repository <i>Optional</i><input
               placeholder="owner/repository"
@@ -472,6 +557,51 @@
               ? "PRs"
               : "trusted PRs"} when the model finds no issues
           </label>
+        {:else if step === 5 && original}
+          <h1>How to remove {original.name}</h1>
+          {#if demo}
+            <p>
+              This example shows the steps for a live reviewer. To reset all
+              demo reviewers, stop the wizard and delete .demo.json from its
+              working directory.
+            </p>
+          {:else}
+            <p>
+              Nothing changes here. Keep this page open while you remove the
+              reviewer in GitHub and Buildkite.
+            </p>
+          {/if}
+          <h3>1. Stop new reviews</h3>
+          <p>
+            Uninstall GitHub App {original.name} (ID {original.appId}) from the
+            account it watches. In Buildkite, disable the GitHub pull requests
+            trigger on the webhook pipeline. Wait for running builds to finish
+            or cancel them.
+          </p>
+          <h3>2. Clean up Buildkite</h3>
+          <p>
+            Remove the trigger, both pipelines and the app key secret in the
+            selected cluster. Check that nothing else uses them first.
+          </p>
+          <div class="row">
+            Webhook pipeline<strong>kr-{original.id}-webhook</strong>
+          </div>
+          <div class="row">
+            Review pipeline<strong>kr-{original.id}-review</strong>
+          </div>
+          <div class="row">
+            Cluster secret<strong>KR_{original.id.toUpperCase()}_KEY</strong>
+          </div>
+          <h3>3. Retire the GitHub App</h3>
+          <p>
+            If no other installations use this app, its owner can <a
+              href="https://docs.github.com/en/apps/maintaining-github-apps/deleting-a-github-app"
+              target="_blank"
+              rel="noreferrer"
+            >
+              delete the registration ↗
+            </a>. Keep your repositories and shared policies.
+          </p>
         {:else if operation && original && target}
           <h1>
             {operation === "upgrade" ? "Upgrade" : "Roll back"}
@@ -564,8 +694,9 @@
                 GitHub owner: {owner || "Personal account"}
               </p>{/if}
             <p>
-              Enable OpenAI in Buildkite Model Providers. OpenAI receives diffs
-              and guidance. Builds and requests may incur charges.
+              Enable {provider(settings.model)} in Buildkite Model Providers. {provider(
+                settings.model,
+              )} receives diffs and guidance. Builds and requests may incur charges.
             </p>{/if}
         {:else}
           <h1>{original ? "Changes saved" : `${settings.name} is ready`}</h1>
@@ -599,7 +730,10 @@
         {#if error}<p role="alert">{error}</p>{/if}
         {#if busy && !code}<p role="status">Working…</p>{/if}
         <footer>
-          {#if step === 4}<button type="button" onclick={() => run(load)}>
+          {#if step === 4 || step === 5}<button
+              type="button"
+              onclick={() => run(load)}
+            >
               View reviewers <ArrowRight size={16} />
             </button>
           {:else if step > 0}
@@ -619,7 +753,10 @@
               </button>{/if}
             <button
               disabled={!operation &&
-                ((step === 3 && !changes.length) || !clusters.length)}
+                ((step === 2 &&
+                  provider(settings.model) !== selectedProvider) ||
+                  (step === 3 && !changes.length) ||
+                  !clusters.length)}
             >
               {operation
                 ? operation === "upgrade"
@@ -642,7 +779,7 @@
     {!org
       ? "Sign-in lasts until you stop the wizard or your session expires."
       : demo
-        ? "GitHub, Buildkite and OpenAI are simulated. Only local demo data is saved."
+        ? "GitHub, Buildkite and model responses are simulated. Only local demo data is saved."
         : demo === false
           ? "Live services · Changes are saved in Buildkite."
           : ""}
