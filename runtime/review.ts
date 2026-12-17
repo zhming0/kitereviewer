@@ -122,11 +122,28 @@ export async function review(
     await github(`/app/installations/${r.installation}/access_tokens`, {})
   ).token;
   const path = `/repos/${r.repo}/pulls/${r.number}`;
+  const everyone = env.KR_EVERYONE === "true";
+  const canApprove = env.KR_APPROVE === "true";
   async function current() {
     const pr = await github(path);
-    return pr.state === "open" && !pr.draft && pr.head.sha === r.sha;
+    if (pr.state !== "open" || pr.draft || pr.head.sha !== r.sha) return null;
+    let trusted = false;
+    if (
+      (!everyone || canApprove) &&
+      pr.base?.repo?.id &&
+      pr.head.repo?.id === pr.base.repo.id &&
+      pr.user?.login
+    ) {
+      const access = await github(
+        `/repos/${r.repo}/collaborators/${encodeURIComponent(pr.user.login)}/permission`,
+      );
+      trusted = access.permission === "write" || access.permission === "admin";
+    }
+    return { trusted };
   }
-  if (!(await current())) return "Skipped outdated pull request";
+  const pr = await current();
+  if (!pr) return "Skipped outdated pull request";
+  if (!everyone && !pr.trusted) return "Skipped untrusted pull request";
   const diff = await github(path, undefined, true);
   if (!diff.trim() || diff.length > 120000)
     throw Error("Empty or oversized diff");
@@ -172,8 +189,11 @@ export async function review(
   const { body, clean } = JSON.parse(content[0].text);
   if (typeof body !== "string" || !body.trim() || typeof clean !== "boolean")
     throw Error("Invalid model response");
-  if (!(await current())) return "Skipped outdated pull request";
-  const event = env.KR_APPROVE === "true" && clean ? "APPROVE" : "COMMENT";
+  const latest = await current();
+  if (!latest) return "Skipped outdated pull request";
+  if (!everyone && !latest.trusted) return "Skipped untrusted pull request";
+  const event =
+    canApprove && clean && pr.trusted && latest.trusted ? "APPROVE" : "COMMENT";
   await github(`${path}/reviews`, { body, event, commit_id: r.sha });
   return event;
 }

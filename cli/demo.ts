@@ -35,7 +35,13 @@ export const sample = {
   repository: { full_name: "northstar/store" },
   installation: { id: 1 },
   number: 42,
-  pull_request: { state: "open", draft: false, head: { sha: "a".repeat(40) } },
+  pull_request: {
+    state: "open",
+    draft: false,
+    user: { login: "piper" },
+    base: { repo: { id: 1 } },
+    head: { repo: { id: 1 }, sha: "a".repeat(40) },
+  },
 };
 export const diff = `diff --git a/cart.ts b/cart.ts
 --- a/cart.ts
@@ -62,6 +68,8 @@ export async function simulate(api: Api, org: string, id: string) {
       const path = new URL(String(url)).pathname;
       if (path.endsWith("/access_tokens"))
         return Response.json({ token: "demo" });
+      if (path.endsWith("/collaborators/piper/permission"))
+        return Response.json({ permission: "write" });
       if (path.endsWith("/pulls/42"))
         return new Headers(options?.headers).get("accept")?.endsWith(".diff")
           ? new Response(diff)

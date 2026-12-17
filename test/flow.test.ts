@@ -33,7 +33,7 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
     "org",
     { ...defaults, name: "Scout", cluster: "blue" },
     "http://localhost:5555",
-    "2026.9.8-1100000",
+    "2026.12.18-1100000",
   );
   assert.equal(triggers[0].enabled, false);
   assert.equal(
@@ -65,13 +65,20 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   assert.equal(parse(hook.configuration).steps[0].secrets, undefined);
   worker.configuration += "\n# maintained by the user\nnotify: []\n";
   const original = (await discover(api, "org"))!.reviewers[0];
-  await discover(api, "org", { ...original, model: "gpt-4.1", updates: false });
+  assert.equal(original.everyone, false);
+  assert.match(step.command, /-e KR_EVERYONE /);
+  await discover(api, "org", {
+    ...original,
+    model: "gpt-4.1",
+    updates: false,
+    everyone: true,
+  });
   assert.match(worker.configuration, /# maintained by the user/);
   assert.deepEqual(parse(worker.configuration).notify, []);
   assert.equal(parse(worker.configuration).env.KR_MODEL, "gpt-4.1");
   assert.equal(parse(hook.configuration).env.KR_UPDATES, "false");
   await assert.rejects(discover(api, "org", original), /Reload/);
-  const latest = "2026.10.1-1000001";
+  const latest = "2027.1.1-1000001";
   const get = async () => (await discover(api, "org"))!.reviewers[0];
   await assert.rejects(
     changeRuntime(api, "org", original, "upgrade", latest),
@@ -107,6 +114,19 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   assert.equal(restored.previous, undefined);
   assert.equal(restored.policy, "team/policies");
   assert.equal(restored.model, "gpt-4.1");
+  assert.equal(restored.everyone, true);
+  for (const p of [worker, hook]) {
+    p.configuration = p.configuration
+      .replace(restored.version, "2026.12.17-1045358")
+      .replace("-e KR_EVERYONE ", "")
+      .replace(/^  KR_EVERYONE: .*\n/m, "");
+  }
+  const legacy = (await discover(api, "org"))!;
+  assert.match(legacy.warnings[0], /including forks/);
+  await changeRuntime(api, "org", legacy.reviewers[0], "upgrade", latest);
+  assert.equal((await get()).everyone, false);
+  assert.equal(parse(worker.configuration).env.KR_EVERYONE, "false");
+  assert.match(parse(worker.configuration).steps[0].command, /-e KR_EVERYONE /);
   assert.match(worker.configuration, /# maintained by the user/);
   worker.configuration = worker.configuration.replace(
     'KR_VERSION: "1"',
@@ -142,6 +162,13 @@ for (const [approve, clean, change, expected] of [
   [true, true, "push", null],
   [true, true, "close", null],
   [true, true, "incomplete", null],
+  [true, true, "fork", null],
+  [false, true, "read", null],
+  [true, true, "forbidden", null],
+  [true, true, "revoked", null],
+  [true, true, "everyone-fork", "COMMENT"],
+  [true, true, "everyone-read", "COMMENT"],
+  [true, true, "everyone-write", "APPROVE"],
 ] as const)
   test(`approval=${approve}, clean=${clean}, change=${change || "none"}`, async () => {
     const request = route(sample, { KR_TARGET: "worker" }).steps[0].build.env;
@@ -153,6 +180,7 @@ for (const [approve, clean, change, expected] of [
         KR_APP: "19",
         KR_KEY: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
         KR_APPROVE: String(approve),
+        KR_EVERYONE: change.startsWith("everyone-") ? "true" : undefined,
         KR_POLICY: "team/standards",
         KR_MODEL: "gpt-4.1",
         BUILDKITE_AGENT_ENDPOINT: "https://agent.example.org/v3/",
@@ -209,6 +237,16 @@ for (const [approve, clean, change, expected] of [
           });
         }
         assert.equal(headers.get("Authorization"), "Bearer installation");
+        if (path === "/repos/northstar/store/collaborators/piper/permission") {
+          if (change === "forbidden")
+            return new Response(null, { status: 403 });
+          return Response.json({
+            permission:
+              change.endsWith("read") || (change === "revoked" && reads === 2)
+                ? "read"
+                : "write",
+          });
+        }
         if (path.includes("/contents/")) {
           assert.equal(new URL(String(url)).search, "");
           const name = path.split("/contents/")[1];
@@ -227,11 +265,16 @@ for (const [approve, clean, change, expected] of [
           return Response.json({});
         }
         assert.equal(path, "/repos/northstar/store/pulls/42");
-        if (headers.get("Accept")?.endsWith(".diff")) return new Response(diff);
+        if (headers.get("Accept")?.endsWith(".diff")) {
+          assert.ok(!["fork", "read", "forbidden"].includes(change));
+          return new Response(diff);
+        }
         reads++;
         return Response.json({
+          ...sample.pull_request,
           state: reads === 2 && change === "close" ? "closed" : "open",
           head: {
+            repo: { id: change.endsWith("fork") ? 2 : 1 },
             sha:
               reads === 2 && change === "push"
                 ? "b".repeat(40)
@@ -240,13 +283,18 @@ for (const [approve, clean, change, expected] of [
         });
       },
     );
+    if (change === "forbidden") {
+      await assert.rejects(result, /GitHub request failed: 403/);
+      assert.equal(post, null);
+      return;
+    }
     if (change === "incomplete") {
       await assert.rejects(result, /No completed model review/);
       assert.equal(post, null);
       return;
     }
     await result;
-    assert.equal(reads, 2);
+    assert.equal(reads, change === "fork" || change === "read" ? 1 : 2);
     assert.deepEqual(
       post,
       expected

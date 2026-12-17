@@ -3,6 +3,7 @@ import { parseDocument, stringify } from "yaml";
 import {
   image,
   newer,
+  supportsTrust,
   validate,
   type Settings,
   type Reviewer,
@@ -50,7 +51,12 @@ type Pipeline = {
 };
 function managed(s: Settings, role: Role) {
   return role === "review"
-    ? { KR_MODEL: s.model, KR_POLICY: s.policy, KR_APPROVE: String(s.approve) }
+    ? {
+        KR_MODEL: s.model,
+        KR_POLICY: s.policy,
+        KR_APPROVE: String(s.approve),
+        KR_EVERYONE: String(s.everyone),
+      }
     : { KR_UPDATES: String(s.updates) };
 }
 function pipeline(
@@ -104,7 +110,7 @@ function runtimeCommand(role: Role, version: string) {
       ? "-e KR_OPENAI"
       : "-e BUILDKITE_AGENT_ENDPOINT -e BUILDKITE_AGENT_ACCESS_TOKEN";
   return role === "review"
-    ? `docker run --rm -e KR_APP -e KR_KEY ${auth} -e KR_MODEL -e KR_POLICY -e KR_APPROVE -e KR_REQUEST ${image(version)} review`
+    ? `docker run --rm -e KR_APP -e KR_KEY ${auth} -e KR_MODEL -e KR_POLICY -e KR_APPROVE ${supportsTrust(version) ? "-e KR_EVERYONE " : ""}-e KR_REQUEST ${image(version)} review`
     : `set -eo pipefail\nbuildkite-agent meta-data get buildkite:webhook | docker run --rm -i -e KR_TARGET -e KR_UPDATES ${image(version)} webhook | buildkite-agent pipeline upload --no-interpolation`;
 }
 
@@ -116,6 +122,10 @@ export async function begin(
   version: string,
 ) {
   validate(s);
+  if (!supportsTrust(version))
+    throw Error(
+      "Reviewer setup requires an image with contributor checks. Restart after the next release.",
+    );
   const id = randomBytes(6).toString("hex");
   const root = `/${org}/pipelines`;
   const review = await api(root, "POST", pipeline(s, id, "review", version));
@@ -227,6 +237,7 @@ function read(pair: Pipeline[], id: string) {
     cluster: pair[0].cluster_id,
     model: r.KR_MODEL,
     policy: r.KR_POLICY,
+    everyone: r.KR_EVERYONE === undefined ? false : bool(r.KR_EVERYONE),
     approve: bool(r.KR_APPROVE),
     updates: bool(h.KR_UPDATES),
   };
@@ -264,6 +275,8 @@ export async function changeRuntime(
       doc.setIn(["env", "KR_PREVIOUS_RUNTIME"], reviewer.version);
     else doc.deleteIn(["env", "KR_PREVIOUS_RUNTIME"]);
     if (role === "review") {
+      if (supportsTrust(target))
+        doc.setIn(["env", "KR_EVERYONE"], String(reviewer.everyone));
       const key = [...path, "secrets", "KR_OPENAI"];
       if (reviewer.version === "0.1.0") doc.deleteIn(key);
       if (target === "0.1.0")
@@ -314,6 +327,10 @@ export async function discover(api: Api, org: string, edit?: Reviewer) {
       continue;
     }
     const { docs, reviewer } = current;
+    if (!supportsTrust(reviewer.version))
+      warnings.push(
+        `${reviewer.name} reviews everyone, including forks. Upgrade to enable contributor checks.`,
+      );
     reviewers.push(reviewer);
     if (edit?.id === id) {
       validate(edit);

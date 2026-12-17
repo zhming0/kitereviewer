@@ -2,6 +2,10 @@
 
 **Create & manage your GitHub review bot in 2 minutes with the local demo.**
 
+<p align="center">
+  <img src="docs/review-rules.png" width="780" alt="KiteReviewer review rules: choose a model, connect a shared policy repository, and configure reviews and approvals.">
+</p>
+
 Use the same browser wizard to install a live bot. Once installed, GitHub sends pull requests directly to Buildkite for review. You can close the wizard.
 
 ## Prerequisites
@@ -43,13 +47,22 @@ Live setup creates resources, can incur charges and will post reviews. Test in a
 Ask an organization admin to enable [OpenAI in Buildkite Model Providers](https://buildkite.com/docs/apis/model-providers/openai). Choose **Buildkite Hosted Token** for Buildkite billing or connect an existing account there. Review jobs use the Buildkite job token for the Responses API. Scoped agent tokens need `ai_proxy`. KiteReviewer never needs your OpenAI key.
 
 1. Use a trusted Buildkite cluster with a default queue, recent agents supporting `checkout.skip`, Buildkite Secrets, Bash and Docker. The wizard checks [public GHCR tags](https://github.com/users/zhming0/packages/container/kitereviewer/versions) anonymously and pins the newest dated image. Neither discovery nor image pulls require the GitHub CLI, a registry login or access to the source repository. The pipelines use a placeholder Git URL because the API requires a repository. They skip checkout and never execute the proposed code.
-2. Supply `KITEREVIEWER_BUILDKITE_TOKEN` in the local process environment with `read_organizations`, `read_clusters`, `read_pipelines`, `write_pipelines` and, for creation, `write_secrets`. You need pipeline creation and full trigger management access. Keep the token out of the repository. The CLI does not load dotenv files.
+2. Set `BUILDKITE_API_TOKEN` in your shell. You can reuse the token you export for `bk` or [create a token](https://buildkite.com/user/api-access-tokens) with `read_organizations`, `read_clusters`, `read_pipelines`, `write_pipelines` and, for creation, `write_secrets`. You need pipeline creation and full trigger management access. Keep the token out of the repository. The CLI does not load dotenv files.
 3. Run `./kitereviewer --live` on the browser's machine. Choose a unique App name, GitHub owner, Buildkite organization, cluster and model. Confirmation creates two tagged pipelines and a disabled trigger. Keep the CLI running through [GitHub App registration](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest). The callback stores only the GitHub App private key as a cluster secret limited to triggered main-branch builds of the review pipeline. It enables HMAC verification and delivery together, then redirects to GitHub to install the App. Select only repositories that may share their diffs and guidance with OpenAI.
 4. Open a non-draft test PR. Check for a signed delivery, a webhook build, a downstream review build and a comment on the expected commit. New commits are optional. A closed, draft or moved PR is skipped on the final check. Approvals require explicit opt-in and a clean model response. Model output can be wrong, so keep human review requirements in place.
 
 Run the same live command from any machine to edit. Discovery reads matching `kr-<id>` tags and versioned YAML settings, never secret values. Manage repository selection in GitHub and rotate credentials in Buildkite. If setup stops partway, inspect the tagged pipelines, trigger, `KR_<ID>_*` secrets and GitHub App before retrying. Creation is not transactional: disable delivery and remove incomplete resources manually. A new attempt creates a new pair. If an edit fails, reload to see which changes landed.
 
+## Who can trigger reviews?
+
+Choose repositories when you install the GitHub App. In **Review rules**, choose whose PRs to review:
+
+- **Trusted contributors only** (default): the PR must come from the same repository and its author must have write access or higher. The reviewer checks GitHub before fetching the diff and again before posting. If it can't verify access, it stops. Skipped PRs can still start Buildkite jobs, but don't use the model.
+- **Everyone, including forks**: external PRs can use your model budget and influence the review through untrusted text. They can receive comments but never automatic approvals. Keep sensitive information out of review guidance.
+
 ## Upgrade or roll back
+
+Reviewers running `2026.12.17-1045358` or earlier have no contributor checks. Upgrade the reviewer to enable them. Rolling back to those versions removes the checks.
 
 Restart the wizard to check for releases. Choose **Upgrade** on a reviewer, inspect **Image changes**, then confirm. Both pipelines pin the selected version. **Roll back** returns to the previous image while keeping subsequent settings edits. Unknown commands, mixed versions and stale previews require inspection before updating. If a write fails, check both pipelines before retrying. Demo reviewers start on an older simulated release so you can try both actions from **View reviewers**.
 

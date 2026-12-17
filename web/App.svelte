@@ -19,6 +19,7 @@
     models,
     image,
     newer,
+    supportsTrust,
     repository,
     type Reviewer,
     type Settings,
@@ -48,6 +49,7 @@
   const rows = {
     model: "OpenAI model",
     policy: "Shared policy",
+    everyone: "Include external PRs",
     updates: "Review new commits",
     approve: "Allow approvals",
   };
@@ -274,8 +276,8 @@
           <h1>Reviewers</h1>
           {#if notice}<p role="status">{notice}</p>{/if}
           {#if !latest}<p role="alert">
-              Could not find a runtime image. Check access to ghcr.io and restart
-              KiteReviewer. Existing reviewers can still be edited.
+              Could not find a runtime image. Check access to ghcr.io and
+              restart KiteReviewer. Existing reviewers can still be edited.
             </p>{/if}
           {#each reviewers as r}<div class="item">
               <button type="button" class="plain edit" onclick={() => start(r)}>
@@ -367,13 +369,39 @@
               bind:value={settings.policy}
             />
           </label>
+          {#if original && !supportsTrust(original.version)}
+            <p role="alert">
+              This version can review and approve external PRs. Upgrade to
+              enable contributor checks.
+            </p>
+          {:else}
+            <label>
+              Who can trigger reviews?
+              <select bind:value={settings.everyone}>
+                <option value={false}>
+                  Trusted contributors only (recommended)
+                </option>
+                <option value={true}>Everyone, including forks</option>
+              </select>
+            </label>
+            {#if settings.everyone}
+              <p role="alert">
+                Untrusted PRs can influence model output and increase costs.
+                External PRs receive comments only.
+              </p>
+            {:else}
+              <p>Only same-repository PRs from authors with write access.</p>
+            {/if}
+          {/if}
           <label class="toggle">
             <input type="checkbox" bind:checked={settings.updates} />Review new
             commits
           </label>
           <label class="toggle">
             <input type="checkbox" bind:checked={settings.approve} />Approve
-            when the model finds no issues
+            {original && !supportsTrust(original.version)
+              ? "PRs"
+              : "trusted PRs"} when the model finds no issues
           </label>
         {:else if operation && original && target}
           <h1>
@@ -390,15 +418,28 @@
               ? "New release"
               : "Previous release"}<strong>{target}</strong>
           </div>
-          <div class="note">
-            <ShieldCheck size={18} />
-            <div>
-              Keep your GitHub App, repository access, model and review rules. {operation ===
-              "upgrade"
-                ? "You can roll back one release."
-                : "This uses the previous runtime with your current settings."}
+          {#if !supportsTrust(target)}
+            <p role="alert">
+              This version removes contributor checks. It can review and approve
+              PRs from forks.
+            </p>
+          {:else if !supportsTrust(original.version)}
+            <p>
+              After upgrade, {original.everyone
+                ? "external PRs receive comments only"
+                : "only same-repository PRs from authors with write access qualify"}.
+            </p>
+          {:else}
+            <div class="note">
+              <ShieldCheck size={18} />
+              <div>
+                Keep your GitHub App, repository access, model and review rules. {operation ===
+                "upgrade"
+                  ? "You can roll back one release."
+                  : "This uses the previous runtime with your current settings."}
+              </div>
             </div>
-          </div>
+          {/if}
           {#if original.version === "0.1.0"}<p>
               Enable OpenAI in Buildkite Model Providers. The old key stays in
               Buildkite for rollback.

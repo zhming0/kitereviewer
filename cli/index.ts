@@ -12,7 +12,7 @@ const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log(`KiteReviewer | GitHub pull request reviews on Buildkite
  kitereviewer --demo          Simulate all services locally (default)
- kitereviewer --live          Use KITEREVIEWER_BUILDKITE_TOKEN and Buildkite Model Providers
+ kitereviewer --live          Use BUILDKITE_API_TOKEN and Buildkite Model Providers
  Add --no-open to print the URL without opening a browser.`);
   process.exit();
 }
@@ -22,11 +22,15 @@ if (
   (!demo && args.includes("--demo"))
 )
   throw Error("Invalid arguments. See --help.");
-if (!demo && !process.env.KITEREVIEWER_BUILDKITE_TOKEN)
-  throw Error("Set KITEREVIEWER_BUILDKITE_TOKEN for live mode.");
+if (!demo && !process.env.BUILDKITE_API_TOKEN) {
+  console.error(
+    "Set BUILDKITE_API_TOKEN for live mode. Create a token at https://buildkite.com/user/api-access-tokens with read_organizations, read_clusters, read_pipelines, write_pipelines and, for setup, write_secrets.",
+  );
+  process.exit(1);
+}
 const api = demo
   ? demoApi(".demo.json")
-  : buildkite(process.env.KITEREVIEWER_BUILDKITE_TOKEN!);
+  : buildkite(process.env.BUILDKITE_API_TOKEN!);
 // Bun mounts --asset=cli/dist beside the compiled entry point.
 const root = join(import.meta.dirname, "dist");
 const files = new Map<string, Buffer>();
@@ -42,7 +46,7 @@ for (const entry of readdirSync(root, {
   );
 }
 const latest = demo
-  ? "2026.12.17-1093000"
+  ? "2026.12.18-1093000"
   : await latestRelease().catch(() => "");
 let origin: string;
 const pending = new Map<string, Awaited<ReturnType<typeof begin>>>();
@@ -85,7 +89,7 @@ async function action(path: string, { org, settings }: any) {
       org,
       settings,
       origin,
-      demo ? "2026.9.8-1153010" : latest,
+      demo ? "2026.12.17-1153010" : latest,
     );
     if (demo) {
       await setup.finish({

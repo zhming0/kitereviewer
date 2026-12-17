@@ -4,6 +4,7 @@ export const defaults = {
   cluster: "",
   model: models[0],
   policy: "",
+  everyone: false,
   updates: true,
   approve: false,
 };
@@ -29,6 +30,9 @@ export function newer(latest: string, current: string) {
   );
 }
 export const repository = /^[a-zA-Z0-9_\-]+\/(?!\.{1,2}$)[\w.\-]+$/;
+export function supportsTrust(version: string) {
+  return newer(version, "2026.12.17-1045358");
+}
 export function validate(s: Settings) {
   if (
     typeof s.name !== "string" ||
@@ -38,6 +42,7 @@ export function validate(s: Settings) {
     !models.includes(s.model) ||
     typeof s.policy !== "string" ||
     (s.policy && !repository.test(s.policy)) ||
+    typeof s.everyone !== "boolean" ||
     typeof s.updates !== "boolean" ||
     typeof s.approve !== "boolean"
   )
