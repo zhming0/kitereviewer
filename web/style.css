@@ -368,6 +368,7 @@ details {
 .policy blockquote {
   margin: 10px 0;
   padding: 12px 16px;
+  white-space: pre-line;
   border-left: 3px solid var(--purple);
   background: #f6f5ff;
 }
