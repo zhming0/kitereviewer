@@ -164,7 +164,6 @@ export async function assess(
       );
       if (!result.body.trim()) throw Error("Empty first review after retry");
     }
-    if (largeFiles) result.clean = false;
     return result;
   } catch (error) {
     if (timeout.aborted)

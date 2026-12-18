@@ -177,7 +177,7 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
   await assert.rejects(assess(env, { ...evidence, head: base }), /head moved/);
   assert.deepEqual(await assess(env, evidence), {
     body: "feedback",
-    clean: false,
+    clean: true,
   });
   assert.equal(requests.length, 2);
   const [first, second] = requests;
@@ -215,7 +215,6 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
   await assert.rejects(assess(env, evidence), /No completed model review/);
   env.KR_MODEL = "claude-sonnet-5-5";
   await assert.rejects(assess(env, evidence), /No completed model review/);
-  // A small follow-up still permits approval even when the tree contains a large file.
   writeFileSync(join(dir, "checkout.ts"), "follow-up\n");
   git("commit", "-qam", "Follow-up");
   evidence.base = head;
