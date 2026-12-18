@@ -46,7 +46,7 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
 
   const requests: { path?: string; auth?: string; data: any }[] = [];
   let truncated = false;
-  let skipRead = false;
+  let contextOnly = false;
   let blanks = 0;
   let limit = "";
   let limitedAt = 0;
@@ -78,13 +78,9 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
         `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`,
       );
     }
-    const read =
-      !skipRead &&
-      (data.messages
-        ? data.messages.length === 1
-        : !data.input.some(
-            (part: any) => part.type === "function_call_output",
-          ));
+    const read = data.messages
+      ? data.messages.length === 1
+      : !data.input.some((part: any) => part.type === "function_call_output");
     const verdict = JSON.stringify({
       body: !read && blanks-- > 0 ? " " : "feedback",
       clean: true,
@@ -137,7 +133,9 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
             id: "fc_1",
             call_id: "call_1",
             name: "read",
-            arguments: JSON.stringify({ path: "change.diff" }),
+            arguments: JSON.stringify({
+              path: contextOnly ? "pr.json" : "change.diff",
+            }),
           };
       emit("response.output_item.added", {
         output_index: 0,
@@ -172,6 +170,7 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
     head,
     system: builtInPolicy,
     history: "",
+    context: { title: "Review checkout retries" },
     token: "installation",
   };
   await assert.rejects(assess(env, { ...evidence, head: base }), /head moved/);
@@ -208,9 +207,13 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
     "You have exceeded your spend limit for OpenAI. Please contact support to increase the limit.";
   await assert.rejects(assess(env, evidence), /OpenAI.*spend limit.*429/i);
   assert.equal(requests.length, 5, "did not retry a spend limit");
-  skipRead = true;
+  contextOnly = true;
   await assert.rejects(assess(env, evidence), /did not read the diff/);
-  skipRead = false;
+  assert.match(
+    JSON.stringify(requests.at(-1)!.data.input),
+    /Review checkout retries/,
+  );
+  contextOnly = false;
   truncated = true;
   await assert.rejects(assess(env, evidence), /No completed model review/);
   env.KR_MODEL = "claude-sonnet-5-5";

@@ -241,9 +241,14 @@
     <h3>What your model provider receives</h3>
     <p>
       Pi can send {selectedProvider} the diff and other files it reads from the
-      repository. Buildkite also sends these instructions, up to 24,000 characters
-      of the bot’s previous reviews on this PR and guidance
-      from the default branches, in this order:
+      repository, the PR title, description and branch names, human reviews,
+      recent comments and inline discussions, and linked issues the PR closes
+      in this repository.
+    </p>
+    <p>
+      Buildkite also sends these instructions, up to 24,000 characters of the
+      bot’s previous reviews on this PR and guidance from the default branches,
+      in this order:
     </p>
     {#if settings.policy}
       <p>

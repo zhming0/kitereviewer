@@ -21,6 +21,7 @@ type Evidence = {
   token: string;
   system: string;
   history: string;
+  context: object;
 };
 
 async function checkout(
@@ -145,13 +146,17 @@ export async function assess(
       JSON.stringify({ providers: { buildkite: config } }),
     );
     await writeFile(join(dir, "policy.md"), evidence.system);
+    await writeFile(
+      join(dir, "pr.json"),
+      JSON.stringify(evidence.context, null, 2),
+    );
     const prompt =
-      `Review ${evidence.repo}#${evidence.number}. Use read on change.diff, continuing from the next offset when truncated. Inspect surrounding code in source/.` +
+      `Review ${evidence.repo}#${evidence.number}. Use read on pr.json for intent and recent discussion, then change.diff for the full change. Continue from the next offset when truncated. Inspect surrounding code in source/.` +
       (largeFiles
         ? " Large patches have line references into full.diff. Review handwritten changes there. For generated files, check relevant entries against their inputs with targeted searches instead of paging through the entire output. State which files you reviewed selectively."
         : "") +
       (evidence.history
-        ? `\nPrevious reviews:\n${evidence.history}`
+        ? `\nYour previous reviews:\n${evidence.history}`
         : " This is the first review. Include a non-empty body.");
     let result = await runPi(dir, env, prompt, deadline);
     if (!evidence.history && !result.body.trim()) {

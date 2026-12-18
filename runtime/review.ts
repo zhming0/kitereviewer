@@ -148,6 +148,38 @@ async function guidance(
   return instructions.join("\n");
 }
 
+const discussionQuery = `query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      repository { id }
+      comments(last: 50) {
+        totalCount
+        nodes { author { ... on User { login } } body }
+      }
+      reviewThreads(last: 50) {
+        totalCount
+        nodes {
+          path line originalLine isResolved isOutdated
+          comments(last: 20) {
+            totalCount
+            nodes { author { ... on User { login } } body }
+          }
+        }
+      }
+      closingIssuesReferences(first: 10) {
+        totalCount
+        nodes { repository { id } number title body }
+      }
+    }
+  }
+}`;
+
+function humanComments(connection: { nodes: any[] }) {
+  return connection.nodes
+    .filter((comment) => comment.author?.login)
+    .map(({ author, body }) => ({ author: author.login, body }));
+}
+
 export async function review(
   env: NodeJS.ProcessEnv,
   send: typeof fetch = fetch,
@@ -214,7 +246,7 @@ export async function review(
     ) {
       trusted = await canWrite(pr.user.login);
     }
-    return { trusted, base: pr.base.sha };
+    return { trusted, base: pr.base.sha, pull: pr };
   }
   const pr = await current();
   if (!pr) return "Skipped outdated pull request";
@@ -270,7 +302,7 @@ export async function review(
   }
   let outcome;
   try {
-    outcome = await submit(pr.trusted, pr.base);
+    outcome = await submit(pr);
   } catch (error) {
     if (signal?.aborted) await finish("cancelled", "Review cancelled");
     else
@@ -290,16 +322,44 @@ export async function review(
   );
   return outcome;
 
-  async function submit(trusted: boolean, base: string) {
+  async function submit({ trusted, base, pull }: NonNullable<typeof pr>) {
     const policy = env.KR_POLICY;
     if (policy && !repository.test(policy))
       throw Error("Invalid policy repository");
     const shared = policy ? await guidance(github, policy, true) : "";
     const project = await guidance(github, r.repo, false);
+    const { data, errors } = await github("/graphql", {
+      query: discussionQuery,
+      variables: { id: pull.node_id },
+    });
+    const discussion = data?.node;
+    if (!discussion?.comments || !discussion.reviewThreads)
+      throw Error("GitHub PR discussion unavailable");
+    const {
+      comments,
+      reviewThreads,
+      closingIssuesReferences: issues,
+    } = discussion;
+    const incomplete =
+      !!errors?.length ||
+      [
+        comments,
+        reviewThreads,
+        issues,
+        ...reviewThreads.nodes.map((thread: any) => thread.comments),
+      ].some((page) => !page || page.totalCount > page.nodes.length);
+    const reviewsByPeople = [];
     const previous: { body: string; state: string; commit_id: string }[] = [];
     for (let page = 1; ; page++) {
       const reviews = await github(`${path}/reviews?per_page=100&page=${page}`);
       for (const item of reviews) {
+        if (item.user?.type === "User" && item.state !== "PENDING")
+          reviewsByPeople.push({
+            author: item.user.login,
+            state: item.state,
+            body: item.body,
+            commit: item.commit_id,
+          });
         if (
           item.user?.login === `${app.slug}[bot]` &&
           item.body &&
@@ -329,6 +389,26 @@ export async function review(
         token,
         system,
         history,
+        context: {
+          title: pull.title,
+          description: pull.body,
+          source: pull.head.ref,
+          target: pull.base.ref,
+          issues: issues?.nodes
+            .filter(
+              (issue: any) => issue?.repository.id === discussion.repository.id,
+            )
+            .map(({ number, title, body }: any) => ({ number, title, body })),
+          comments: humanComments(comments),
+          reviews: reviewsByPeople,
+          threads: reviewThreads.nodes
+            .map(({ comments, ...thread }: any) => ({
+              ...thread,
+              comments: humanComments(comments),
+            }))
+            .filter((thread: any) => thread.comments.length),
+          incomplete,
+        },
       },
       signal,
     );

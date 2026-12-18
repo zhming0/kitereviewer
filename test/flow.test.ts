@@ -282,6 +282,16 @@ for (const [approve, clean, change, expected] of [
                 },
           );
         }
+        if (path === "/graphql")
+          return Response.json({
+            data: {
+              node: {
+                comments: { nodes: [] },
+                reviewThreads: { nodes: [] },
+                closingIssuesReferences: { nodes: [] },
+              },
+            },
+          });
         if (path === "/repos/northstar/store/pulls/42/reviews") {
           if (init?.method === "GET") return Response.json([]);
           assert.equal(init?.method, "POST");

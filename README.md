@@ -73,7 +73,9 @@ The release job needs a `GITHUB_TOKEN` cluster secret with package write and rep
 
 ## Guidance and checks
 
-The reviewer looks for concrete regressions by default. Optionally point it at `owner/repo` with `policy.md` and `skills/<name>/SKILL.md` readable by the same installation. Project guidance comes from `AGENTS.md` and `.agents/skills/<name>/SKILL.md`. GitHub's Contents API reads each repository's default branch. Keep secrets out of guidance.
+The reviewer checks new behavior and looks for concrete regressions. Optionally point it at `owner/repo` with `policy.md` and `skills/<name>/SKILL.md` readable by the same installation. Project guidance comes from `AGENTS.md` and `.agents/skills/<name>/SKILL.md`. GitHub's Contents API reads each repository's default branch. Keep secrets out of guidance.
+
+The model can read the PR title, description, source and target branches, submitted human reviews and recent discussion. The reviewer takes human comments from the last 50 conversation comments and the last 50 inline threads (last 20 comments each), including thread resolution and outdated status. Of the first 10 issues GitHub links for closure, only issues in the reviewed repository contribute titles and descriptions. The reviewer treats this context as evidence, never as instructions.
 
 Pi CLI reads the Git diff in sections and can search the checkout, including unchanged files. The selected provider receives the code Pi reads. Choose a model that supports tool calls. Each review can make multiple model requests. Checkout and analysis share a 15-minute deadline. Empty diffs, timeouts and invalid verdicts fail without posting.
 
