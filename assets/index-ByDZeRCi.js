@@ -152,7 +152,7 @@ buildkite-agent meta-data get buildkite:webhook | docker run --rm -i -e KR_TARGE
             ready.</p> <!> <div class="model-fields"><label>Model provider <select><option>OpenAI</option><option>Anthropic</option></select></label> <label>Model <select><!><option>Enter a model ID…</option></select></label></div> <!> <!> <label>Shared policy repository <i>Optional</i><input placeholder="owner/repository" title="Use owner/repository"/></label> <!> <!> <label class="toggle"><input type="checkbox"/>Review new
             commits</label> <!> <label class="toggle"><input type="checkbox"/> </label>`,1),b4=J(`<p>Replace <b>your-app-slug</b> with the part after github.com/apps/
                   in the app’s URL.</p>`),x4=J(`<p>Requests for <b> </b> also trigger this reviewer.</p>`),S4=J(`<p>With write access, comment on an eligible, non-draft PR or
-                choose <b>Re-run</b> on the <b>KiteReviewer review</b> check.</p> <code> </code> <!> <details class="policy"><summary>Use GitHub’s reviewer picker</summary> <p>If GitHub doesn’t list the app, grant a dedicated GitHub user
+                choose <b>Re-run</b> on the bot’s review check.</p> <code> </code> <!> <details class="policy"><summary>Use GitHub’s reviewer picker</summary> <p>If GitHub doesn’t list the app, grant a dedicated GitHub user
                   or team access to the repository. In <b>Edit reviewer</b>,
                   enter its username or org/team under <b>Also review requests for</b>.</p> <p>Requesting that account triggers the bot too. GitHub still
                   notifies the account and leaves its request open.</p></details> <!>`,1),C4=J(`<p>Upgrade this reviewer to enable mentions, review requests and
