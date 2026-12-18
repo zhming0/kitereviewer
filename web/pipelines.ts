@@ -2,6 +2,7 @@ import { isMap, parseDocument, stringify } from "yaml";
 import {
   image,
   newer,
+  supportsConversationalReviews,
   supportsInteractions,
   supportsTrust,
   usesStepImage,
@@ -149,11 +150,14 @@ function expression(version: string) {
   if (!supportsInteractions(version))
     return 'webhook.headers["HTTP_X_GITHUB_EVENT"] == "pull_request"';
   // Buildkite caps CEL at 256 bytes. The router checks the PR and exact mention.
+  const pattern = supportsConversationalReviews(version)
+    ? "(?is)@.*review|review.*@"
+    : String.raw`(?i)^\s*@\S+\s+review\b`;
   return (
     'webhook.headers.HTTP_X_GITHUB_EVENT in ["pull_request",' +
     'webhook.payload.action=="rerequested"?"check_run":"",' +
     'has(webhook.payload.issue)&&webhook.payload.action=="created"&&' +
-    String.raw`webhook.payload.comment.body.matches(r"(?i)^\s*@\S+\s+review\b")?"issue_comment":""]`
+    `webhook.payload.comment.body.matches(r"${pattern}")?"issue_comment":""]`
   );
 }
 
@@ -195,7 +199,10 @@ export async function begin(
         contents: s.approve ? "write" : "read",
         pull_requests: "write",
         ...(supportsInteractions(version)
-          ? { issues: "read", checks: "write" }
+          ? {
+              issues: supportsConversationalReviews(version) ? "write" : "read",
+              checks: "write",
+            }
           : {}),
       },
       default_events: supportsInteractions(version) ? events : ["pull_request"],
@@ -357,7 +364,7 @@ export async function changeRuntime(
   }
   const writes = pipelineWrites(api, root, docs);
   let warning: string | undefined;
-  if (supportsInteractions(reviewer.version) !== supportsInteractions(target)) {
+  if (expression(reviewer.version) !== expression(target)) {
     const triggers = `${root}/${docs[1].p.slug}/triggers`;
     const { items } = await api(triggers);
     const matches = items.filter(

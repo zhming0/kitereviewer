@@ -12,6 +12,8 @@ type Request = {
   trigger?: "mention" | "request" | "rerun";
   actor?: string;
   slug?: string;
+  mentions?: string[];
+  commentId?: number;
   appId?: number;
 };
 function check(r: Request) {
@@ -36,17 +38,24 @@ export function route(event: any, env: NodeJS.ProcessEnv) {
     installation: event.installation?.id,
   };
   if (event.action === "created" && event.issue?.pull_request) {
-    const match = /^\s*@([\w-]+)(?:\[bot\])?\s+review\b/i.exec(
-      event.comment?.body,
+    const mentions: string[] = [];
+    const text = event.comment?.body?.replace(
+      /(?<![\w@])@([\w-]+)(?:\[bot\])?/gi,
+      (_: string, slug: string) => {
+        mentions.push(slug.toLowerCase());
+        return " ";
+      },
     );
     if (
-      !match ||
+      !mentions.length ||
+      !/(?:^|[^\p{L}\p{N}_])review(?:$|[^\p{L}\p{N}_])/iu.test(text) ||
       event.issue.state !== "open" ||
       event.comment.user?.login !== event.sender?.login
     )
       return skip;
     request.trigger = "mention";
-    request.slug = match[1].toLowerCase();
+    request.mentions = mentions;
+    request.commentId = event.comment.id;
     request.number = event.issue.number;
   } else if (event.action === "rerequested" && event.check_run) {
     const run = event.check_run;
@@ -145,10 +154,14 @@ export async function review(
   if (!env.BUILDKITE_AGENT_ENDPOINT || !env.BUILDKITE_AGENT_ACCESS_TOKEN)
     throw Error("Review requires the Buildkite agent endpoint and job token");
   let token = jwt(env);
-  async function github(path: string, body?: unknown, mode?: "patch") {
+  async function github(
+    path: string,
+    body?: unknown,
+    mode?: "patch" | "reaction",
+  ) {
     const res = await send(`https://api.github.com${path}`, {
       method: mode === "patch" ? "PATCH" : body ? "POST" : "GET",
-      signal: mode === "patch" ? AbortSignal.timeout(5000) : signal,
+      signal: mode ? AbortSignal.timeout(5000) : signal,
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: "application/vnd.github+json",
@@ -163,7 +176,8 @@ export async function review(
   if (r.appId && String(r.appId) !== env.KR_APP)
     return "Skipped another app's check";
   const app = await github("/app");
-  if (r.slug && r.slug !== app.slug.toLowerCase())
+  const slug = app.slug.toLowerCase();
+  if ((r.slug && r.slug !== slug) || (r.mentions && !r.mentions.includes(slug)))
     return "Skipped another reviewer";
   const installation = await github(
     `/app/installations/${r.installation}/access_tokens`,
@@ -200,6 +214,17 @@ export async function review(
   const pr = await current();
   if (!pr) return "Skipped outdated pull request";
   if (!everyone && !pr.trusted) return "Skipped untrusted pull request";
+  if (r.commentId) {
+    try {
+      await github(
+        `/repos/${r.repo}/issues/comments/${r.commentId}/reactions`,
+        { content: "eyes" },
+        "reaction",
+      );
+    } catch (error) {
+      console.warn("Could not acknowledge review request:", error);
+    }
+  }
   const checks = `/repos/${r.repo}/check-runs`;
   const details = env.BUILDKITE_BUILD_URL;
   const run =

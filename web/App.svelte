@@ -32,6 +32,7 @@
     image,
     newer,
     requestedReviewer,
+    supportsConversationalReviews,
     supportsInteractions,
     supportsTrust,
     usesStepImage,
@@ -872,13 +873,23 @@
               </div>
             </div>
           {/if}
+          {#if supportsConversationalReviews(target) && !supportsConversationalReviews(original.version)}
+            <h3>Enable 👀 reactions on GitHub</h3>
+            <p>
+              Mention the app and include the word “review” anywhere in a PR
+              comment. To let the app acknowledge requests with 👀, set
+              <b>Issues</b> to <b>Read and write</b> in the GitHub App’s
+              <b>Permissions &amp; events</b>. Each installation owner must
+              approve the change. Reviews still run without reactions.
+            </p>
+          {/if}
           {#if supportsInteractions(target) && !supportsInteractions(original.version)}
             <h3>Enable mentions and Checks on GitHub</h3>
             <p>
               The upgrade updates the Buildkite trigger. In your GitHub App’s
-              <b>Permissions &amp; events</b>, give Issues read access and
-              Checks read and write access. Subscribe to Issue comment and Check
-              run. Keep Pull request enabled.
+              <b>Permissions &amp; events</b>, give Checks read and write access
+              and Issues at least read access. Subscribe to Issue comment and
+              Check run. Keep Pull request enabled.
             </p>
             <p>
               Ask each installation owner to approve the new permissions.
@@ -936,10 +947,11 @@
               <div>
                 <b>Resources and permissions</b><br />Two Buildkite pipelines, a
                 signed GitHub trigger and one secret for the GitHub App private
-                key. The GitHub App reads contents and issues, writes pull
-                request reviews and Checks, and receives PR, issue comment and
-                Check run events. Register the App and select repositories on
-                GitHub. Keep this tab open until installation.
+                key. The GitHub App reads contents, writes pull request reviews
+                and Checks, uses Issues write access for 👀 reactions, and
+                receives PR, issue comment and Check run events. Register the
+                App and select repositories on GitHub. Keep this tab open until
+                installation.
               </div>
             </div>
             <p>GitHub owner: {owner || "Personal account"}</p>{/if}

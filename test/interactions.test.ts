@@ -15,7 +15,11 @@ const mention = {
   ...base,
   action: "created",
   issue: { number: 12, state: "open", pull_request: {} },
-  comment: { user: sender, body: "@Scout[bot] review please" },
+  comment: {
+    id: 5000000001,
+    user: sender,
+    body: "@Scout why not approve, review again",
+  },
 };
 const pr = {
   state: "open",
@@ -45,12 +49,25 @@ test("only PR commands, matching review requests and our review reruns trigger t
     triggers({ ...mention, issue: { number: 12, state: "open" } }),
     0,
   );
+  for (const body of [
+    "@scout reviewer",
+    "@scout preview",
+    "@review-bot hello",
+    "review",
+    "mail@scout review",
+    "@scout reviewé",
+  ])
+    assert.equal(
+      triggers({ ...mention, comment: { ...mention.comment, body } }),
+      0,
+      body,
+    );
   assert.equal(
     triggers({
       ...mention,
-      comment: { user: sender, body: "@scout reviewer" },
+      comment: { ...mention.comment, body: "@Scout[bot] review please" },
     }),
-    0,
+    1,
   );
   assert.equal(triggers({ ...mention, sender: { ...sender, type: "Bot" } }), 0);
   assert.equal(triggers({ ...rerun, action: "completed" }), 0);
@@ -84,8 +101,22 @@ const previous = {
 for (const [scenario, event, expected] of [
   ["mention", mention, "success"],
   [
+    "reaction denied",
+    {
+      ...mention,
+      comment: {
+        ...mention.comment,
+        body: "@sam please REVIEW this,\n@Scout[bot]!",
+      },
+    },
+    "success",
+  ],
+  [
     "wrong app",
-    { ...mention, comment: { user: sender, body: "@other review" } },
+    {
+      ...mention,
+      comment: { ...mention.comment, body: "@scout-other review" },
+    },
     null,
   ],
   ["read-only requester", mention, null],
@@ -113,6 +144,7 @@ for (const [scenario, event, expected] of [
   test(scenario, async () => {
     const command = route(event, { KR_TARGET: "review" }).steps[0].build.env;
     const controller = new AbortController();
+    const reactions: unknown[] = [];
     let started = false,
       assessed = false,
       posted = false,
@@ -149,6 +181,12 @@ for (const [scenario, event, expected] of [
               assessed && scenario === "moved"
                 ? { ...pr, head: { sha: "b".repeat(40) } }
                 : pr,
+            );
+          case "/repos/acme/shop/issues/comments/5000000001/reactions":
+            reactions.push([init?.method, body, assessed]);
+            return Response.json(
+              {},
+              { status: scenario === "reaction denied" ? 403 : 201 },
             );
           case "/repos/acme/shop/check-runs":
             assert.equal(init?.method, "POST");
@@ -216,8 +254,16 @@ for (const [scenario, event, expected] of [
     assert.equal(started, expected !== null);
     assert.equal(assessed, expected !== null);
     assert.equal(conclusion, expected);
+    assert.deepEqual(
+      reactions,
+      expected && event.action === "created"
+        ? [["POST", { content: "eyes" }, false]]
+        : [],
+    );
     assert.equal(
       posted,
-      scenario === "mention" || scenario === "direct request",
+      scenario === "mention" ||
+        scenario === "reaction denied" ||
+        scenario === "direct request",
     );
   });

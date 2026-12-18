@@ -8,6 +8,9 @@ export function supportsClaude(version: string) {
 export function supportsInteractions(version: string) {
   return newer(version, "2026.12.17-1061221");
 }
+export function supportsConversationalReviews(version: string) {
+  return newer(version, "2026.12.18-1012416");
+}
 export function usesStepImage(version: string) {
   return newer(version, "2026.12.17-1095336");
 }

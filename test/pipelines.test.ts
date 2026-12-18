@@ -20,7 +20,14 @@ test("GitHub App setup requests Contents write access only for approvals", async
   });
   const settings = { ...defaults, name: "Scout", cluster: "dev" };
   const callback = "https://example.invalid/";
-  const comments = await begin(api, org, settings, callback, latest);
+  const comments = await begin(
+    api,
+    org,
+    settings,
+    callback,
+    "2026.12.18-1012417",
+  );
+  assert.equal(comments.manifest.default_permissions.issues, "write");
   const approvals = await begin(
     api,
     org,
@@ -129,6 +136,25 @@ test("existing default queues survive a failed change to the second pipeline", a
   assert.deepEqual(await get(), original);
   await discover(api, org, { ...original, queue: "reviewers" });
   assert.equal((await get()).queue, "reviewers");
+});
+
+test("upgrade accepts conversational mentions and rollback restores the command filter", async () => {
+  const version = "2026.12.18-1012417";
+  const { api, original, get, trigger } = await fixture(
+    "",
+    "2026.12.18-1012416",
+  );
+  const before = await api(trigger);
+  await changeRuntime(api, org, original, "upgrade", version);
+  const { expression } = (await api(trigger)).filter;
+  assert.ok(Buffer.byteLength(expression) <= 256);
+  const pattern = expression.match(/matches\(r"\(\?is\)([^"]+)"\)/)[1];
+  const matches = new RegExp(pattern, "is");
+  assert.match("@scout why not approve, review again", matches);
+  assert.match("Please REVIEW this,\n@scout[bot]", matches);
+  assert.doesNotMatch("Please review this", matches);
+  await changeRuntime(api, org, await get(), "rollback", version);
+  assert.deepEqual(await api(trigger), before);
 });
 
 test("upgrade and rollback migrate the managed trigger and gate requested reviewers", async () => {
