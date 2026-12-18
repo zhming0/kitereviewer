@@ -37,7 +37,7 @@ Reconnect from any machine to edit existing reviewers, including ones created by
 KiteReviewer reviews non-draft PRs when opened, reopened or marked ready, and optionally on new commits. People with write access can request another review in three ways:
 
 - Mention `@your-app-slug` or `@your-app-slug[bot]` and include the word `review` anywhere in a new PR conversation comment. For example, `Could you review this again, @your-app-slug?` The bot adds 👀 when it accepts the request.
-- Choose **Re-run** on the **KiteReviewer review** Check for the current commit.
+- Choose **Re-run** on the bot’s check for the current commit. An app named **Scout** creates a check named **Scout review**.
 - Request the bot as a reviewer if GitHub offers it. GitHub doesn't reliably list third-party Apps in the picker. In **Review rules**, set **Also review requests for** to a GitHub username or `org/team` to trigger the bot alongside a person or team. GitHub still notifies them and their request stays open.
 
 All three paths respect the PR eligibility rules below. The Check links to the Buildkite review job. Success means the review finished, even if it found problems. The model receives up to 24,000 characters of this bot’s previous reviews on the PR to avoid repeating findings. Empty follow-ups and exact duplicate comments finish quietly. The Check is separate from approval; keep human review requirements in place.

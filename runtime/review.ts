@@ -3,7 +3,7 @@ import { builtInPolicy } from "../shared/policy.ts";
 import { repository } from "../shared/settings.ts";
 import { assess, ModelError } from "./agent.ts";
 
-const checkName = "KiteReviewer review";
+const checkName = (app: { name: string }) => `${app.name} review`;
 type Request = {
   repo: string;
   number: number;
@@ -61,7 +61,12 @@ export function route(event: any, env: NodeJS.ProcessEnv) {
     const run = event.check_run;
     // GitHub can omit pull_requests for forks and list several PRs for one SHA.
     const match = /^kitereviewer:([1-9]\d*)$/.exec(run.external_id);
-    if (!match || run.name !== checkName || !run.app?.id) return skip;
+    if (
+      !match ||
+      !run.app?.id ||
+      (run.name !== checkName(run.app) && run.name !== "KiteReviewer review")
+    )
+      return skip;
     request.trigger = "rerun";
     request.appId = run.app.id;
     request.number = Number(match[1]);
@@ -230,7 +235,7 @@ export async function review(
   const run =
     installation.permissions?.checks === "write"
       ? await github(checks, {
-          name: checkName,
+          name: checkName(app),
           head_sha: r.sha,
           external_id: `kitereviewer:${r.number}`,
           status: "in_progress",

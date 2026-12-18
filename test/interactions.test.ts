@@ -34,8 +34,8 @@ const request = {
   pull_request: pr,
 };
 const check = {
-  app: { id: 19 },
-  name: "KiteReviewer review",
+  app: { id: 19, name: "Scout", slug: "scout" },
+  name: "Scout review",
   external_id: "kitereviewer:12",
   head_sha: sha,
   pull_requests: [],
@@ -71,6 +71,10 @@ test("only PR commands, matching review requests and our review reruns trigger t
   );
   assert.equal(triggers({ ...mention, sender: { ...sender, type: "Bot" } }), 0);
   assert.equal(triggers({ ...rerun, action: "completed" }), 0);
+  assert.equal(
+    triggers({ ...rerun, check_run: { ...check, name: "KiteReviewer review" } }),
+    1,
+  );
   assert.equal(
     triggers({ ...rerun, check_run: { ...check, name: "lint" } }),
     0,
@@ -127,7 +131,7 @@ for (const [scenario, event, expected] of [
   ],
   [
     "another check",
-    { ...rerun, check_run: { ...check, app: { id: 20 } } },
+    { ...rerun, check_run: { ...check, app: { ...check.app, id: 20 } } },
     null,
   ],
   [
@@ -166,7 +170,7 @@ for (const [scenario, event, expected] of [
         const body = init?.body && JSON.parse(String(init.body));
         switch (pathname) {
           case "/app":
-            return Response.json({ slug: "scout" });
+            return Response.json(check.app);
           case "/app/installations/3/access_tokens":
             return Response.json({
               token: "test",

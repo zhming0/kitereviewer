@@ -697,7 +697,7 @@
             {#if interactions}
               <p>
                 With write access, comment on an eligible, non-draft PR or
-                choose <b>Re-run</b> on the <b>KiteReviewer review</b> check.
+                choose <b>Re-run</b> on the bot’s review check.
               </p>
               <code>@{appSlug || "your-app-slug"} review</code>
               {#if !appSlug}
