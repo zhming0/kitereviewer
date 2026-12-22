@@ -79,7 +79,9 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
       );
     }
     const read = data.messages
-      ? data.messages.length === 1
+      ? !data.messages.some((message: any) =>
+          message.content.some((part: any) => part.type === "tool_result"),
+        )
       : !data.input.some((part: any) => part.type === "function_call_output");
     const verdict = JSON.stringify({
       body: !read && blanks-- > 0 ? " " : "feedback",
@@ -121,22 +123,30 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
       });
       emit("message_stop");
     } else {
-      const item = !read
-        ? {
-            type: "message",
-            role: "assistant",
-            id: "msg_1",
-            content: [{ type: "output_text", text: verdict, annotations: [] }],
-          }
-        : {
-            type: "function_call",
-            id: "fc_1",
-            call_id: "call_1",
-            name: "read",
-            arguments: JSON.stringify({
-              path: contextOnly ? "pr.json" : "change.diff",
-            }),
-          };
+      // Give Pi enough history to compact, then cross the generic and native thresholds.
+      const page = data.model === "gpt-6.3-astra" ? requests.length - 1 : 0;
+      const tokens = page === 5 ? 260000 : page === 4 ? 130000 : 0;
+      const item =
+        page > 5 || (!page && !read)
+          ? {
+              type: "message",
+              role: "assistant",
+              id: "msg_1",
+              content: [
+                { type: "output_text", text: verdict, annotations: [] },
+              ],
+            }
+          : {
+              type: "function_call",
+              id: `fc_${page}`,
+              call_id: `call_${page}`,
+              name: "read",
+              arguments: JSON.stringify(
+                page
+                  ? { path: "full.diff", offset: 9 + (page - 1) * 2000 }
+                  : { path: contextOnly ? "pr.json" : "change.diff" },
+              ),
+            };
       emit("response.output_item.added", {
         output_index: 0,
         item: { ...item, content: [] },
@@ -147,6 +157,13 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
           id: "resp",
           status: !read && truncated ? "incomplete" : "completed",
           output: [item],
+          usage: tokens
+            ? {
+                input_tokens: tokens,
+                output_tokens: 5,
+                total_tokens: tokens + 5,
+              }
+            : undefined,
         },
       });
     }
@@ -159,7 +176,7 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const env = {
-    KR_MODEL: "gpt-4.1",
+    KR_MODEL: "gpt-6.3-astra",
     BUILDKITE_AGENT_ENDPOINT: `http://127.0.0.1:${address.port}/v3/`,
     BUILDKITE_AGENT_ACCESS_TOKEN: "job-token",
   };
@@ -174,15 +191,26 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
     token: "installation",
   };
   await assert.rejects(assess(env, { ...evidence, head: base }), /head moved/);
+  const log = t.mock.method(console, "log", () => {});
   assert.deepEqual(await assess(env, evidence), {
     body: "feedback",
     clean: true,
   });
-  assert.equal(requests.length, 2);
+  const messages = log.mock.calls.map(({ arguments: args }) => args[0]);
+  assert.ok(messages.includes("Pi: read change.diff lines 1-17"));
+  assert.ok(messages.includes("Pi: read full.diff lines 9-2008"));
+  const lastPage = messages.indexOf("Pi: read full.diff lines 8009-10008");
+  assert.ok(lastPage >= 0);
+  assert.ok(messages.indexOf("Pi: compaction started (threshold)") > lastPage);
+  assert.ok(
+    messages.some((line) => line.startsWith("Pi: compaction finished")),
+  );
+  log.mock.restore();
   const [first, second] = requests;
   assert.equal(first.path, "/v3/ai/openai/v1/responses");
   assert.equal(first.auth, "Bearer job-token");
-  assert.equal(first.data.model, "gpt-4.1");
+  assert.equal(first.data.model, env.KR_MODEL);
+  assert.ok(first.data.reasoning);
   assert.equal(first.data.store, false);
   assert.ok(JSON.stringify(first.data).includes("concrete regressions"));
   assert.doesNotMatch(
@@ -195,18 +223,20 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
   assert.match(overview, /cart\.ts\nLarge patch: full\.diff lines 9-12015\n/);
   assert.match(overview, /after the large patch/);
   assert.doesNotMatch(overview, /subtotal/);
+  requests.length = 0;
+  env.KR_MODEL = "custom-model";
   limit = "Tokens rate limit exceeded. Please try again in 4 seconds.";
   assert.equal((await assess(env, evidence)).body, "feedback");
   assert.ok(resumedAt - limitedAt >= 4000, "retried before the proxy reset");
   assert.equal(
     requests.length,
-    4,
+    2,
     "resumed the failed turn without restarting the review",
   );
   limit =
     "You have exceeded your spend limit for OpenAI. Please contact support to increase the limit.";
   await assert.rejects(assess(env, evidence), /OpenAI.*spend limit.*429/i);
-  assert.equal(requests.length, 5, "did not retry a spend limit");
+  assert.equal(requests.length, 3, "did not retry a spend limit");
   contextOnly = true;
   await assert.rejects(assess(env, evidence), /did not read the diff/);
   assert.match(

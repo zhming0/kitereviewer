@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { modelId, provider } from "../shared/settings.ts";
 
 const exec = promisify(execFile);
@@ -126,6 +128,10 @@ export async function assess(
   const model = env.KR_MODEL!;
   if (!model || !modelId.test(model)) throw Error("Invalid model ID");
   const claude = provider(model) === "Anthropic";
+  const catalog = claude ? anthropicProvider() : openaiProvider();
+  const native = catalog.getModels().find((entry) => entry.id === model);
+  // Model-level transport settings would override the Buildkite proxy.
+  const { baseUrl, api, headers, ...definition } = native ?? { id: model };
   const endpoint = env.BUILDKITE_AGENT_ENDPOINT!.replace(/\/+$/, "");
   const config = {
     api: claude ? "anthropic-messages" : "openai-responses",
@@ -134,7 +140,7 @@ export async function assess(
     headers: claude
       ? { Authorization: "Token $BUILDKITE_AGENT_ACCESS_TOKEN" }
       : undefined,
-    models: [{ id: model }],
+    models: [definition],
   };
   const timeout = AbortSignal.timeout(15 * 60_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -243,7 +249,10 @@ async function runPi(
   async function readEvents() {
     let finalText: string | undefined;
     // The initial prompt contains no code. Never accept a verdict without a diff read.
-    const reads = new Set<string>();
+    const reads = new Map<
+      string,
+      { file: string; start: number; limit: number }
+    >();
     let sawDiff = false;
     for await (const line of createInterface({ input: child.stdout })) {
       if (!line.startsWith("{")) continue;
@@ -253,19 +262,49 @@ async function runPi(
           `Pi retry ${event.attempt}/${event.maxAttempts} in ${event.delayMs / 1000}s or after the rate limit resets, whichever is later.`,
         );
       }
+      if (event.type === "compaction_start")
+        console.log(`Pi: compaction started (${event.reason})`);
+      if (event.type === "compaction_end") {
+        const { result, aborted } = event;
+        console.log(
+          result
+            ? `Pi: compaction finished, ${result.tokensBefore} tokens to ~${result.estimatedTokensAfter}`
+            : `Pi: compaction ${aborted ? "aborted" : "failed"}`,
+        );
+      }
       if (
         event.type === "tool_execution_start" &&
         event.toolName === "read" &&
-        typeof event.args.path === "string" &&
-        resolve(dir, event.args.path) === join(dir, "change.diff")
-      )
-        reads.add(event.toolCallId);
-      if (
-        event.type === "tool_execution_end" &&
-        !event.isError &&
-        reads.has(event.toolCallId)
-      )
-        sawDiff = true;
+        typeof event.args.path === "string"
+      ) {
+        const path = resolve(dir, event.args.path);
+        const file = ["change.diff", "full.diff"].find(
+          (f) => join(dir, f) === path,
+        );
+        if (file)
+          reads.set(event.toolCallId, {
+            file,
+            start: Math.max(1, event.args.offset ?? 1),
+            limit: event.args.limit ?? Infinity,
+          });
+      }
+      if (event.type === "tool_execution_end") {
+        const read = reads.get(event.toolCallId);
+        reads.delete(event.toolCallId);
+        if (!read || event.isError) continue;
+        const { file, start, limit } = read;
+        // Pi appends a continuation notice when a requested limit cuts the read short.
+        const count =
+          event.result.details?.truncation?.outputLines ??
+          Math.min(
+            limit,
+            event.result.content[0].text.match(/[^\n]+/g)?.length ?? 0,
+          );
+        if (count > 0) {
+          console.log(`Pi: read ${file} lines ${start}-${start + count - 1}`);
+          if (file === "change.diff") sawDiff = true;
+        }
+      }
       if (event.type !== "message_end" || event.message.role !== "assistant")
         continue;
       const { stopReason, usage, content, errorMessage = "" } = event.message;
