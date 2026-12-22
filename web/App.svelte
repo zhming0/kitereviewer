@@ -693,7 +693,7 @@
             <input type="checkbox" bind:checked={settings.approve} />Approve
             {original && !supportsTrust(original.version)
               ? "PRs"
-              : "trusted PRs"} when the model finds no issues
+              : "trusted PRs"} when the model considers them safe to merge
           </label>
         {:else if step === 6}
           <h1>How to customize {settings.name}</h1>
