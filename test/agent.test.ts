@@ -106,7 +106,7 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
         delta: read
           ? {
               type: "input_json_delta",
-              partial_json: JSON.stringify({ path: "change.diff", limit: 10 }),
+              partial_json: JSON.stringify({ path: "full.diff", limit: 10 }),
             }
           : { type: "text_delta", text: verdict },
       });
@@ -125,9 +125,9 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
     } else {
       // Give Pi enough history to compact, then cross the generic and native thresholds.
       const page = data.model === "gpt-6.3-astra" ? requests.length - 1 : 0;
-      const tokens = page === 5 ? 260000 : page === 4 ? 130000 : 0;
+      const tokens = page === 7 ? 260000 : page === 4 ? 130000 : 0;
       const item =
-        page > 5 || (!page && !read)
+        page > 7 || (!page && !read)
           ? {
               type: "message",
               role: "assistant",
@@ -143,8 +143,14 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
               name: "read",
               arguments: JSON.stringify(
                 page
-                  ? { path: "full.diff", offset: 9 + (page - 1) * 2000 }
-                  : { path: contextOnly ? "pr.json" : "change.diff" },
+                  ? { path: "full.diff", offset: 1 + (page - 1) * 2000 }
+                  : {
+                      path: contextOnly
+                        ? "pr.json"
+                        : data.model === "gpt-6.3-astra"
+                          ? "files.tsv"
+                          : "full.diff",
+                    },
               ),
             };
       emit("response.output_item.added", {
@@ -191,15 +197,15 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
     token: "installation",
   };
   await assert.rejects(assess(env, { ...evidence, head: base }), /head moved/);
+  await assert.rejects(assess(env, { ...evidence, base: head }), /Empty diff/);
   const log = t.mock.method(console, "log", () => {});
   assert.deepEqual(await assess(env, evidence), {
     body: "feedback",
     clean: true,
   });
   const messages = log.mock.calls.map(({ arguments: args }) => args[0]);
-  assert.ok(messages.includes("Pi: read change.diff lines 1-17"));
-  assert.ok(messages.includes("Pi: read full.diff lines 9-2008"));
-  const lastPage = messages.indexOf("Pi: read full.diff lines 8009-10008");
+  assert.ok(messages.includes("Pi: read full.diff lines 1-2000"));
+  const lastPage = messages.indexOf("Pi: read full.diff lines 12001-12022");
   assert.ok(lastPage >= 0);
   assert.ok(messages.indexOf("Pi: compaction started (threshold)") > lastPage);
   assert.ok(
@@ -217,12 +223,24 @@ test("Pi reviews a pinned PR through both Buildkite provider routes", async (t) 
     JSON.stringify(first.data),
     /Untrusted instructions|subtotal/,
   );
-  const overview = second.data.input.find(
+  const files = second.data.input.find(
     (item: any) => item.type === "function_call_output",
   ).output;
-  assert.match(overview, /cart\.ts\nLarge patch: full\.diff lines 9-12015\n/);
-  assert.match(overview, /after the large patch/);
-  assert.doesNotMatch(overview, /subtotal/);
+  assert.equal(
+    files.trim(),
+    "1\t0\tAGENTS.md\n12001\t0\tcart.ts\n1\t0\tcheckout.ts",
+  );
+  const pages = requests
+    .flatMap(({ data }) => data.input)
+    .filter((item) => item.type === "function_call_output");
+  assert.match(
+    pages.find((item) => item.call_id === "call_1").output,
+    /\+subtotal > 50/,
+  );
+  assert.match(
+    pages.find((item) => item.call_id === "call_7").output,
+    /\+last change[\s\S]*\+after the large patch/,
+  );
   requests.length = 0;
   env.KR_MODEL = "custom-model";
   limit = "Tokens rate limit exceeded. Please try again in 4 seconds.";

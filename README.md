@@ -81,6 +81,6 @@ Pi CLI reads the Git diff in sections and can search the checkout, including unc
 
 On a temporary HTTP 429, Pi retries the affected turn up to three times, respecting the provider’s retry or token reset headers. A monthly spend limit stops the review immediately. Check the GitHub Check for the reason and the Buildkite log for retry timing.
 
-If an individual file’s patch exceeds one Pi read (2,000 lines or 50 KiB), the overview links to its range in the full diff. Pi can inspect generated changes selectively without paging through them before seeing the rest of the PR. The same approval rules apply regardless of patch size.
+The initial prompt points Pi to a changed-file index with additions and deletions and a single complete diff on disk. Pi is instructed to read the diff end to end, investigate the surrounding code, then check its coverage against the index. Build logs show which diff ranges Pi read and when it compacted its context. The runtime requires a successful diff read but does not enforce line-by-line coverage.
 
 Run `npm run check` for Svelte and TypeScript and `npm test` for simulated provisioning, edits and review behavior. See [design](docs/design.md) for the architecture.

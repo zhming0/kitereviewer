@@ -1,7 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { createReadStream } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -69,55 +68,19 @@ async function checkout(
   if ((await run("rev-parse", "FETCH_HEAD")).stdout.trim() !== head)
     throw Error("PR head moved before checkout");
   await run("checkout", "--detach", "--no-recurse-submodules", head);
-  const diff = join(dir, "full.diff");
+  const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+  const range = `${base}...${head}`;
+  const patch = join(dir, "full.diff");
+  await run(...diff, "--output", patch, range, "--");
+  if (!(await stat(patch)).size) throw Error("Empty diff");
   await run(
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-color",
+    ...diff,
+    "--numstat",
     "--output",
-    diff,
-    `${base}...${head}`,
+    join(dir, "files.tsv"),
+    range,
     "--",
   );
-  return prepareOverview(dir, diff);
-}
-
-async function prepareOverview(dir: string, diff: string) {
-  let largeFiles = 0;
-  async function* patches() {
-    let lineNumber = 0,
-      start = 1,
-      bytes = 0;
-    let header = "",
-      patch = "";
-    function section() {
-      // One Pi read stops at 2,000 lines or 50 KiB. Don't spend subsequent
-      // turns paging through one file before the model sees the others.
-      if (lineNumber - start + 1 <= 2000 && bytes <= 50 * 1024) return patch;
-      largeFiles++;
-      return `${header}\nLarge patch: full.diff lines ${start}-${lineNumber}\n`;
-    }
-    for await (const line of createInterface({
-      input: createReadStream(diff),
-      crlfDelay: Infinity,
-    })) {
-      if (line.startsWith("diff --git ")) {
-        if (header) yield section();
-        header = line;
-        start = lineNumber + 1;
-        bytes = 0;
-        patch = "";
-      }
-      lineNumber++;
-      bytes += Buffer.byteLength(line) + 1;
-      if (bytes <= 50 * 1024) patch += line + "\n";
-    }
-    if (!header) throw Error("Empty diff");
-    yield section();
-  }
-  await writeFile(join(dir, "change.diff"), patches());
-  return largeFiles;
 }
 
 export async function assess(
@@ -146,7 +109,7 @@ export async function assess(
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const dir = await mkdtemp(join(tmpdir(), "kitereviewer-"));
   try {
-    const largeFiles = await checkout(dir, evidence, deadline);
+    await checkout(dir, evidence, deadline);
     await writeFile(
       join(dir, "models.json"),
       JSON.stringify({ providers: { buildkite: config } }),
@@ -157,13 +120,14 @@ export async function assess(
       JSON.stringify(evidence.context, null, 2),
     );
     const prompt =
-      `Review ${evidence.repo}#${evidence.number}. Use read on pr.json for intent and recent discussion, then change.diff for the full change. Continue from the next offset when truncated. Inspect surrounding code in source/.` +
-      (largeFiles
-        ? " Large patches have line references into full.diff. Review handwritten changes there. For generated files, check relevant entries against their inputs with targeted searches instead of paging through the entire output. State which files you reviewed selectively."
-        : "") +
+      `Review ${evidence.repo}#${evidence.number} in this order:
+1. Read pr.json for intent and discussion, then files.tsv for the list of changed files (additions, deletions, path).
+2. Read full.diff end to end before investigating individual changes. Follow each continuation offset until you reach the end.
+3. Inspect surrounding code in source/ to check behavior, callers and tests. Recheck previous findings against this revision.
+4. Before returning your verdict, compare your review with files.tsv and revisit any changes you missed.\n` +
       (evidence.history
         ? `\nYour previous reviews:\n${evidence.history}`
-        : " This is the first review. Include a non-empty body.");
+        : "This is the first review. Include a non-empty body.");
     let result = await runPi(dir, env, prompt, deadline);
     if (!evidence.history && !result.body.trim()) {
       console.warn("Empty first review. Retrying the model once.");
@@ -249,10 +213,7 @@ async function runPi(
   async function readEvents() {
     let finalText: string | undefined;
     // The initial prompt contains no code. Never accept a verdict without a diff read.
-    const reads = new Map<
-      string,
-      { file: string; start: number; limit: number }
-    >();
+    const reads = new Map<string, { start: number; limit: number }>();
     let sawDiff = false;
     for await (const line of createInterface({ input: child.stdout })) {
       if (!line.startsWith("{")) continue;
@@ -275,24 +236,19 @@ async function runPi(
       if (
         event.type === "tool_execution_start" &&
         event.toolName === "read" &&
-        typeof event.args.path === "string"
+        typeof event.args.path === "string" &&
+        resolve(dir, event.args.path) === join(dir, "full.diff")
       ) {
-        const path = resolve(dir, event.args.path);
-        const file = ["change.diff", "full.diff"].find(
-          (f) => join(dir, f) === path,
-        );
-        if (file)
-          reads.set(event.toolCallId, {
-            file,
-            start: Math.max(1, event.args.offset ?? 1),
-            limit: event.args.limit ?? Infinity,
-          });
+        reads.set(event.toolCallId, {
+          start: Math.max(1, event.args.offset ?? 1),
+          limit: event.args.limit ?? Infinity,
+        });
       }
       if (event.type === "tool_execution_end") {
         const read = reads.get(event.toolCallId);
         reads.delete(event.toolCallId);
         if (!read || event.isError) continue;
-        const { file, start, limit } = read;
+        const { start, limit } = read;
         // Pi appends a continuation notice when a requested limit cuts the read short.
         const count =
           event.result.details?.truncation?.outputLines ??
@@ -301,8 +257,8 @@ async function runPi(
             event.result.content[0].text.match(/[^\n]+/g)?.length ?? 0,
           );
         if (count > 0) {
-          console.log(`Pi: read ${file} lines ${start}-${start + count - 1}`);
-          if (file === "change.diff") sawDiff = true;
+          console.log(`Pi: read full.diff lines ${start}-${start + count - 1}`);
+          sawDiff = true;
         }
       }
       if (event.type !== "message_end" || event.message.role !== "assistant")
