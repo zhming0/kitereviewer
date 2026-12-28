@@ -26,7 +26,7 @@ Choose a model your organization can use. The wizard bundles the pi-ai catalog a
 
 1. In **GitHub access**, choose **Shared**. Add each GitHub login, including the App owner if it needs reviews. Check the IDs before saving. The wizard checks that the list fits Buildkite’s 256-byte filter limit.
 2. For a new reviewer, register the App once. For an existing reviewer, upgrade first, then choose **Edit** and **save the allowed accounts before making the App public** in [GitHub settings](https://docs.github.com/en/apps/creating-github-apps/setting-up-a-github-app/making-a-github-app-public-or-private). Conversion requires the managed trigger filter.
-3. Open **Install GitHub App** once per account and select repositories. Ask an organization owner to approve installation if required. To add another account later, edit the list, save, then use the same link.
+3. Open **Install GitHub App** once per account and select repositories. Ask an organization owner to approve installation if required. To reopen the link after setup, choose **Reviewers → How to install**. To add another account, edit the list and save first.
 
 Removing an account stops new deliveries from creating builds. Uninstall the App in GitHub to revoke repository access. Keep at least one account listed. Shared reviewers cannot roll back to runtimes without account checks.
 

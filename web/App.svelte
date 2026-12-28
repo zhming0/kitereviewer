@@ -463,15 +463,17 @@
           ? "Get started"
           : step === 0
             ? "Workspace"
-            : step === 6
-              ? "Customize reviewer"
-              : step === 5
-                ? "Remove reviewer"
-                : operation
-                  ? "Runtime"
-                  : original
-                    ? "Edit reviewer"
-                    : "New reviewer"}
+            : step === 7
+              ? "Install reviewer"
+              : step === 6
+                ? "Customize reviewer"
+                : step === 5
+                  ? "Remove reviewer"
+                  : operation
+                    ? "Runtime"
+                    : original
+                      ? "Edit reviewer"
+                      : "New reviewer"}
       </small>
       {#if !org}<h2>KiteReviewer</h2>
         <p>Create and manage your GitHub review bot with Buildkite.</p>
@@ -620,6 +622,17 @@
                 </span><Settings2 size={18} /> Edit
               </button>
               <div class="runtime">
+                <button
+                  class="plain"
+                  type="button"
+                  aria-label={`How to install ${r.name}`}
+                  onclick={() => {
+                    start(r);
+                    step = 7;
+                  }}
+                >
+                  How to install
+                </button>
                 <button
                   class="plain"
                   type="button"
@@ -1149,8 +1162,33 @@
               Register on GitHub ↗
             </button>
           {/if}
-        {:else if install}
+        {:else if install || step === 7}
           <h1>Install {settings.name}</h1>
+          {#if original && shared}
+            <p>
+              To add another account, choose <b>Edit reviewer</b>, add its
+              GitHub login and save first.
+            </p>
+            <p>
+              If GitHub only shows the App owner, check that the App is public.
+              In the owner’s Developer settings, open <b>
+                GitHub Apps → Edit → Advanced → Make public
+              </b>.
+            </p>
+          {:else if original}
+            <p>Private Apps can only be installed on the owner’s account.</p>
+            {#if supportsSharing(original.version)}
+              <p>
+                For another account, choose <b>
+                  Edit reviewer → GitHub access → Shared
+                </b>. Save the allowed accounts before making the App public.
+              </p>
+            {:else}
+              <p>
+                Upgrade this reviewer before sharing it with another account.
+              </p>
+            {/if}
+          {/if}
           <p>Choose which repositories the app may review on GitHub.</p>
           {#if shared}<p>
               Repeat for each account: {settings.accounts
@@ -1158,19 +1196,21 @@
                 .join(", ")}.
             </p>{/if}
           {@render installLink()}
-          <h3>Request your first review</h3>
-          <p>
-            GitHub doesn’t list the app in the reviewer picker. After
-            installation, anyone with write access can post this comment on an
-            eligible, non-draft pull request:
-          </p>
-          <code>@{appSlug} review</code>
-          <p>Type the full comment even if GitHub doesn’t suggest the app.</p>
-          {#if settings.requested}
+          {#if appSlug && interactions}
+            <h3>Request your first review</h3>
             <p>
-              You can also select <b>{settings.requested}</b> in the reviewer picker.
-              GitHub will notify them too.
+              GitHub doesn’t list the app in the reviewer picker. After
+              installation, anyone with write access can post this comment on an
+              eligible, non-draft pull request:
             </p>
+            <code>@{appSlug} review</code>
+            <p>Type the full comment even if GitHub doesn’t suggest the app.</p>
+            {#if settings.requested}
+              <p>
+                You can also select <b>{settings.requested}</b> in the reviewer picker.
+                GitHub will notify them too.
+              </p>
+            {/if}
           {/if}
         {:else}
           <h1>{original ? "Changes saved" : `${settings.name} is ready`}</h1>
@@ -1197,7 +1237,7 @@
         {#if busy && !pending}<p role="status">Working…</p>{/if}
         <footer>
           {#if !pending && step >= 4}
-            {#if step === 6}
+            {#if step === 6 || step === 7}
               <button
                 type="button"
                 class="plain"
