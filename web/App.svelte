@@ -243,6 +243,16 @@
   $: appSlug = install
     ? new URL(install).pathname.split("/")[2]
     : original?.appSlug;
+  async function publicAppSlug(reviewer: Reviewer) {
+    // Older reviewers saved only the ID. A name match alone could install another App.
+    const candidate = reviewer.name.toLowerCase().replace(/[ _]+/g, "-");
+    const response = await fetch(`https://api.github.com/apps/${candidate}`, {
+      credentials: "omit",
+    });
+    if (!response.ok) return;
+    const app = await response.json();
+    if (String(app.id) === reviewer.appId) return app.slug as string;
+  }
 </script>
 
 {#snippet accessField()}
@@ -320,15 +330,34 @@
 {/snippet}
 
 {#snippet installLink()}
-  {#if appSlug}
-    <a
-      href={`https://github.com/apps/${appSlug}/installations/new`}
+  {#await appSlug || (shared && original && publicAppSlug(original))}
+    <p role="status">Checking the GitHub App…</p>
+  {:then slug}
+    {#if slug}
+      <a
+        href={`https://github.com/apps/${slug}/installations/new`}
+        target="_blank"
+        rel="noreferrer"
+      >
+        Install GitHub App ↗
+      </a>
+    {:else}{@render manualInstall()}{/if}
+  {:catch}
+    {@render manualInstall()}
+  {/await}
+{/snippet}
+
+{#snippet manualInstall()}
+  <p>
+    Open the App owner’s <a
+      href="https://github.com/settings/apps"
       target="_blank"
       rel="noreferrer"
     >
-      Install GitHub App ↗
-    </a>
-  {:else}<p>Open the App’s settings on GitHub and choose Install App.</p>{/if}
+      GitHub Apps settings ↗
+    </a>, select the App with ID {original?.appId} and choose
+    <b>Install App</b>. For an organization, use its Developer settings.
+  </p>
 {/snippet}
 
 {#snippet queueField()}
