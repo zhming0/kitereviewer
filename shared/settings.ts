@@ -14,7 +14,13 @@ export function supportsConversationalReviews(version: string) {
 export function usesStepImage(version: string) {
   return newer(version, "2026.12.17-1095336");
 }
+export function supportsSharing(version: string) {
+  return newer(version, "2026.12.23-1101528");
+}
+export type Account = { login: string; id: number };
+export const loginPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}$/;
 export const defaults = {
+  accounts: [] as Account[],
   name: "",
   cluster: "",
   queue: "",
@@ -56,6 +62,28 @@ export function supportsTrust(version: string) {
   return newer(version, "2026.12.17-1045358");
 }
 export function validate(s: Settings, version: string) {
+  if (
+    !Array.isArray(s.accounts) ||
+    s.accounts.some(
+      (a) =>
+        !loginPattern.test(a.login) || !Number.isSafeInteger(a.id) || a.id < 1,
+    ) ||
+    new Set(s.accounts.map((a) => a.id)).size !== s.accounts.length
+  )
+    throw Error("Check the allowed GitHub accounts.");
+  if (s.accounts.length) {
+    if (!supportsSharing(version))
+      throw Error("Shared reviewers require a newer runtime.");
+    if (
+      s.policy &&
+      !s.accounts.some(
+        (a) => a.login.toLowerCase() === s.policy.split("/")[0].toLowerCase(),
+      )
+    )
+      throw Error(
+        "Add the shared policy owner to the allowed GitHub accounts.",
+      );
+  }
   if (
     typeof s.name !== "string" ||
     typeof s.cluster !== "string" ||

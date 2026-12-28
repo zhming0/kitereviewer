@@ -28,6 +28,7 @@ test("GitHub App setup requests Contents write access only for approvals", async
     "2026.12.18-1012417",
   );
   assert.equal(comments.manifest.default_permissions.issues, "write");
+  assert.equal(comments.manifest.public, false);
   const approvals = await begin(
     api,
     org,
@@ -39,7 +40,11 @@ test("GitHub App setup requests Contents write access only for approvals", async
   assert.equal(approvals.manifest.default_permissions.contents, "write");
 });
 
-async function fixture(queue = "", version = "2026.12.17-1061221") {
+async function fixture(
+  queue = "",
+  version = "2026.12.17-1061221",
+  accounts = defaults.accounts,
+) {
   const pipelines = new Map();
   const triggers = new Map();
   const api: Api = async (path, method = "GET", data: any) => {
@@ -65,7 +70,7 @@ async function fixture(queue = "", version = "2026.12.17-1061221") {
   const setup = await begin(
     api,
     org,
-    { ...defaults, name: "Scout", cluster: "dev", queue },
+    { ...defaults, name: "Scout", cluster: "dev", queue, accounts },
     "https://example.invalid/",
     version,
   );
@@ -79,8 +84,57 @@ async function fixture(queue = "", version = "2026.12.17-1061221") {
   const original = await get();
   const hook = `/${org}/pipelines/kr-${original.id}-webhook`;
   const trigger = `${hook}/triggers/trigger`;
-  return { api, get, original, hook, trigger };
+  return { api, get, original, hook, trigger, manifest: setup.manifest };
 }
+
+const accounts = [
+  { login: "northstar", id: 123456789 },
+  { login: "oss", id: 987654321 },
+];
+const sharedVersion = "2026.12.28-1000000";
+test("shared setup and removal keep the account filter in sync with saved settings", async () => {
+  const { api, get, original, trigger, manifest } = await fixture(
+    "",
+    sharedVersion,
+    accounts,
+  );
+  assert.equal(manifest.public, true);
+  assert.deepEqual(original.accounts, accounts);
+  const filter = async () => (await api(trigger)).filter.expression;
+  assert.ok(Buffer.byteLength(await filter()) <= 256);
+  assert.match(await filter(), /repository\.owner\.id.*123456789,987654321/);
+  await assert.rejects(
+    discover(api, org, { ...original, accounts: [] }),
+    /at least one/,
+  );
+  await assert.rejects(
+    discover(api, org, { ...original, policy: "other/policy" }),
+    /policy owner/,
+  );
+  await discover(api, org, { ...original, accounts: accounts.slice(1) });
+  assert.doesNotMatch(await filter(), /123456789/);
+  assert.deepEqual((await get()).accounts, accounts.slice(1));
+});
+
+test("conversion requires a managed trigger and prevents rollback to an unguarded runtime", async () => {
+  const { api, get, original, trigger } = await fixture(
+    "",
+    "2026.12.23-1101528",
+  );
+  await changeRuntime(api, org, original, "upgrade", sharedVersion);
+  const edit = { ...(await get()), accounts };
+  const filter = (await api(trigger)).filter;
+  await api(trigger, "PATCH", { filter: { expression: "true" } });
+  await assert.rejects(discover(api, org, edit), /trigger/);
+  assert.deepEqual((await get()).accounts, []);
+  await api(trigger, "PATCH", { filter });
+  await discover(api, org, edit);
+  assert.match((await api(trigger)).filter.expression, /123456789,987654321/);
+  await assert.rejects(
+    changeRuntime(api, org, await get(), "rollback", sharedVersion),
+    /newer runtime/,
+  );
+});
 
 test("new reviewers run both jobs directly in the pinned step image", async () => {
   const version = "2026.12.18-1100000";

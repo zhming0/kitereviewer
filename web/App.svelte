@@ -7,6 +7,7 @@
     buildkite,
     changeRuntime,
     discover,
+    expression,
     SessionExpired,
     type Api,
   } from "./pipelines.ts";
@@ -24,6 +25,10 @@
   } from "@lucide/svelte";
   import {
     defaults,
+    loginPattern,
+    supportsSharing,
+    validate,
+    type Account,
     calver,
     modelId,
     provider,
@@ -64,12 +69,39 @@
     error = "",
     busy = true,
     owner = "";
+  let shared = false,
+    login = "";
+  async function addAccount() {
+    const name = login.trim();
+    if (!loginPattern.test(name))
+      throw Error("Enter a GitHub login without @.");
+    const res = await fetch(`https://api.github.com/users/${name}`, {
+      credentials: "omit",
+    });
+    if (!res.ok)
+      throw Error(
+        res.status === 404
+          ? `GitHub account ${name} not found.`
+          : "GitHub lookup failed. Try again later.",
+      );
+    const account = await res.json();
+    if (settings.accounts.some((a) => a.id === account.id))
+      throw Error("Account already added.");
+    const accounts = [
+      ...settings.accounts,
+      { login: account.login, id: account.id },
+    ];
+    expression(original?.version ?? latest, accounts);
+    settings.accounts = accounts;
+    login = "";
+  }
   function switchOrg(event: Event) {
     org = (event.target as HTMLSelectElement).value;
     void run(load);
   }
   const steps = ["Workspace", "Review rules", "Confirm"];
   const rows = {
+    accounts: "GitHub access",
     queue: "Cluster queue",
     model: "Review model",
     policy: "Shared policy",
@@ -78,14 +110,22 @@
     updates: "Review new commits",
     approve: "Allow approvals",
   };
-  const display = (key: keyof typeof rows, value: string | boolean) =>
-    typeof value === "boolean"
-      ? value
-        ? "Yes"
-        : "No"
-      : value || (key === "queue" ? "Cluster default" : "None");
+  const display = (
+    key: keyof typeof rows,
+    value: string | boolean | Account[],
+  ) =>
+    Array.isArray(value)
+      ? value.length
+        ? `Shared: ${value.map((a) => `${a.login} (#${a.id})`).join(", ")}`
+        : "Private"
+      : typeof value === "boolean"
+        ? value
+          ? "Yes"
+          : "No"
+        : value || (key === "queue" ? "Cluster default" : "None");
   $: changes = (Object.keys(rows) as (keyof typeof rows)[]).filter(
-    (k) => !original || original[k] !== settings[k],
+    (k) =>
+      !original || JSON.stringify(original[k]) !== JSON.stringify(settings[k]),
   );
   async function run(task: () => Promise<void>) {
     busy = true;
@@ -111,6 +151,8 @@
       !!existing && !MODEL_IDS[selectedProvider].includes(existing.model);
     notice = "";
     original = existing;
+    shared = !!existing?.accounts.length;
+    login = owner = "";
     settings = existing
       ? { ...existing }
       : { ...defaults, cluster: clusters[0]?.id ?? "" };
@@ -203,6 +245,92 @@
     : original?.appSlug;
 </script>
 
+{#snippet accessField()}
+  {#if supportsSharing(original?.version ?? latest)}
+    <label>
+      GitHub access
+      <select
+        value={shared ? "shared" : "private"}
+        disabled={!!original?.accounts.length}
+        onchange={(e) => {
+          shared = e.currentTarget.value === "shared";
+          settings.accounts = [];
+          login = error = "";
+        }}
+      >
+        <option value="private">Private · App owner only</option>
+        <option value="shared">Shared · Allowed accounts</option>
+      </select>
+    </label>
+    {#if shared}
+      <em>
+        Anyone can install a public App. Only listed accounts can start builds.
+        Include the App owner if it needs reviews.
+      </em>
+      {#each settings.accounts as account}
+        <div class="row">
+          <span><strong>{account.login}</strong> #{account.id}</span>
+          <button
+            type="button"
+            class="plain remove"
+            aria-label={`Remove ${account.login}`}
+            onclick={() => {
+              settings.accounts = settings.accounts.filter(
+                (a) => a.id !== account.id,
+              );
+              error = "";
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      {/each}
+      <label for="account">Allowed GitHub accounts</label>
+      <div class="account-entry">
+        <input
+          id="account"
+          placeholder="Username or organization"
+          bind:value={login}
+          onkeydown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              run(addAccount);
+            }
+          }}
+        />
+        <button
+          type="button"
+          disabled={!login.trim()}
+          onclick={() => run(addAccount)}
+        >
+          Add
+        </button>
+      </div>
+      {#if original?.accounts.length}
+        <em>
+          Keep at least one account. Removing one stops new builds. Uninstall
+          separately on GitHub to revoke access.
+        </em>
+        {@render installLink()}
+      {:else if original}
+        <em>Save these restrictions before making the App public on GitHub.</em>
+      {/if}
+    {/if}
+  {:else}<em>Upgrade to share this reviewer across GitHub accounts.</em>{/if}
+{/snippet}
+
+{#snippet installLink()}
+  {#if appSlug}
+    <a
+      href={`https://github.com/apps/${appSlug}/installations/new`}
+      target="_blank"
+      rel="noreferrer"
+    >
+      Install GitHub App ↗
+    </a>
+  {:else}<p>Open the App’s settings on GitHub and choose Install App.</p>{/if}
+{/snippet}
+
 {#snippet queueField()}
   <label>
     Cluster queue <i>Optional</i>
@@ -240,10 +368,9 @@
     </p>
     <h3>What your model provider receives</h3>
     <p>
-      Pi can send {selectedProvider} the diff and other files it reads from the
-      repository, the PR title, description and branch names, human reviews,
-      recent comments and inline discussions, and linked issues the PR closes
-      in this repository.
+      Pi can send {selectedProvider} the diff and other files it reads from the repository,
+      the PR title, description and branch names, human reviews, recent comments and
+      inline discussions, and linked issues the PR closes in this repository.
     </p>
     <p>
       Buildkite also sends these instructions, up to 24,000 characters of the
@@ -427,7 +554,23 @@
         e.preventDefault();
         if (!org) return;
         if (step === 3) run(save);
-        else if (step === 1 || step === 2) step++;
+        else if (step === 1 || step === 2) {
+          if (shared && (login.trim() || !settings.accounts.length)) {
+            error =
+              "Add a GitHub account before continuing. Clear any unused login.";
+            return;
+          }
+          if (step === 2 && shared) {
+            try {
+              validate(settings, original?.version ?? latest);
+            } catch (e) {
+              error = (e as Error).message;
+              return;
+            }
+          }
+          error = "";
+          step++;
+        }
       }}
     >
       <fieldset disabled={busy}>
@@ -468,7 +611,9 @@
               <button type="button" class="plain edit" onclick={() => start(r)}>
                 {@render kite()}<span>
                   {r.name}<em>
-                    {r.model} · {r.approve
+                    {r.accounts.length
+                      ? `Shared (${r.accounts.length}) · `
+                      : ""}{r.model} · {r.approve
                       ? "Approvals enabled"
                       : "Comments only"}
                   </em>
@@ -508,7 +653,10 @@
                   >
                     Upgrade <ArrowRight size={14} />
                   </button>{/if}
-                {#if r.previous && r.requested && !supportsInteractions(r.previous)}<span>
+                {#if r.previous && r.accounts.length && !supportsSharing(r.previous)}<span>
+                    Previous runtime does not support sharing.
+                  </span>
+                {:else if r.previous && r.requested && !supportsInteractions(r.previous)}<span>
                     Clear the optional reviewer in Edit before rolling back.
                   </span>
                 {:else if r.previous && (provider(r.model) !== "Anthropic" || supportsClaude(r.previous))}<button
@@ -543,12 +691,13 @@
             />
           </label>
           <label>
-            GitHub organization <i>Blank for personal account</i><input
+            GitHub App owner <i>Blank for personal account</i><input
               placeholder="Organization login"
               pattern="[a-zA-Z0-9\-]+"
               bind:value={owner}
             />
           </label>
+          {@render accessField()}
           <label>
             Buildkite organization<select value={org} onchange={switchOrg}>
               {#each orgs as o}<option value={o.slug}>{o.name}</option>{/each}
@@ -572,7 +721,7 @@
             Review non-draft pull requests when opened, reopened or marked
             ready.
           </p>
-          {#if original}{@render queueField()}{/if}
+          {#if original}{@render accessField()}{@render queueField()}{/if}
           <div class="model-fields">
             <label>
               Model provider
@@ -641,6 +790,11 @@
               bind:value={settings.policy}
             />
           </label>
+          {#if shared}<em>
+              Use a listed owner and grant the App access to this repository.
+              Its guidance goes to the model for every account, including public
+              projects.
+            </em>{/if}
           {@render policyDetails()}
           {#if original && !supportsTrust(original.version)}
             <p role="alert">
@@ -771,9 +925,9 @@
               </p>
             {/if}
             <p>
-              Give the same GitHub App installation access to the shared
-              repository. It needs a root <b>policy.md</b> or reviews fail. Add
-              optional skills under <b>skills/&lt;name&gt;/SKILL.md</b>.
+              Give the GitHub App access to the shared repository. It needs a
+              root <b>policy.md</b> or reviews fail. Add optional skills under
+              <b>skills/&lt;name&gt;/SKILL.md</b>.
             </p>
             <details class="policy">
               <summary>See shared examples</summary>
@@ -942,6 +1096,10 @@
               </strong>
             </div>{/each}
           {#if !changes.length}<p>No changes to save.</p>{/if}
+          {#if shared && changes.includes("accounts")}<p>
+              Shared reviewers use a public GitHub App. Only listed account IDs
+              can trigger builds. All use the same rules and budget.
+            </p>{/if}
           {@render policyDetails()}
           {#if original}<p>
               Only the settings above will change. Manage repository access in
@@ -963,8 +1121,8 @@
           <p>
             Enable {provider(settings.model)} in Buildkite Model Providers. {provider(
               settings.model,
-            )} receives diffs, source files, prior bot reviews and guidance. Builds and requests
-            may incur charges.
+            )} receives diffs, source files, prior bot reviews and guidance. Builds
+            and requests may incur charges.
           </p>
         {:else if pending}
           <h1>Register {settings.name} on GitHub</h1>
@@ -994,9 +1152,12 @@
         {:else if install}
           <h1>Install {settings.name}</h1>
           <p>Choose which repositories the app may review on GitHub.</p>
-          <a href={install} target="_blank" rel="noreferrer">
-            Install GitHub App ↗
-          </a>
+          {#if shared}<p>
+              Repeat for each account: {settings.accounts
+                .map((a) => a.login)
+                .join(", ")}.
+            </p>{/if}
+          {@render installLink()}
           <h3>Request your first review</h3>
           <p>
             GitHub doesn’t list the app in the reviewer picker. After
@@ -1013,6 +1174,19 @@
           {/if}
         {:else}
           <h1>{original ? "Changes saved" : `${settings.name} is ready`}</h1>
+          {#if shared}
+            {#if !original?.accounts.length}<p>
+                The account filter is saved. In GitHub, open the App owner’s
+                Developer settings → GitHub Apps → Edit → Advanced → Make
+                public.
+              </p>{/if}
+            <p>
+              Install on each allowed account and choose repositories: {settings.accounts
+                .map((a) => a.login)
+                .join(", ")}.
+            </p>
+            {@render installLink()}
+          {/if}
           <p>
             {settings.name} · {settings.model} · {settings.approve
               ? "Approvals enabled"

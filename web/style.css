@@ -233,6 +233,19 @@ em {
   display: block;
   margin-top: 3px;
 }
+.account-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-top: 6px;
+  gap: 10px;
+}
+.account-entry input {
+  margin: 0;
+}
+.row .remove {
+  margin-left: auto;
+  flex-shrink: 0;
+}
 .toggle {
   cursor: pointer;
   font-weight: 480;
@@ -394,6 +407,7 @@ code {
   color: #66637c;
 }
 strong {
+  overflow-wrap: anywhere;
   color: #292355;
   font-weight: 580;
   text-align: right;

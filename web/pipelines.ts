@@ -71,6 +71,9 @@ function managed(s: Settings, role: Role, version: string) {
   return role === "review"
     ? {
         KR_MODEL: s.model,
+        ...(s.accounts.length
+          ? { KR_ACCOUNTS: JSON.stringify(s.accounts) }
+          : {}),
         KR_POLICY: s.policy,
         KR_APPROVE: String(s.approve),
         KR_EVERYONE: String(s.everyone),
@@ -146,7 +149,19 @@ function runtimeCommand(role: Role, version: string) {
 
 const triggerLabel = "GitHub pull requests";
 const events = ["pull_request", "issue_comment", "check_run"];
-function expression(version: string) {
+export function expression(version: string, accounts: Settings["accounts"]) {
+  if (accounts.length) {
+    // Only allow numeric IDs into CEL. The router checks exact actions and mentions.
+    const filter =
+      `int(webhook.payload.repository.owner.id) in [${accounts.map((a) => a.id)}]&&` +
+      '(has(webhook.payload.pull_request)||webhook.payload.action=="rerequested"||' +
+      'has(webhook.payload.comment)&&webhook.payload.comment.body.matches(r"(?is)@.*review|review.*@"))';
+    if (filter.length > 256)
+      throw Error(
+        "Too many accounts for Buildkite’s 256-byte trigger filter. Remove an account.",
+      );
+    return filter;
+  }
   if (!supportsInteractions(version))
     return 'webhook.headers["HTTP_X_GITHUB_EVENT"] == "pull_request"';
   // Buildkite caps CEL at 256 bytes. The router checks the PR and exact mention.
@@ -169,6 +184,7 @@ export async function begin(
   version: string,
 ) {
   validate(s, version);
+  const filter = { expression: expression(version, s.accounts) };
   if (!supportsTrust(version))
     throw Error(
       "Reviewer setup requires an image with contributor checks. Restart after the next release.",
@@ -183,7 +199,7 @@ export async function begin(
     type: "github",
     enabled: false,
     build: { branch: "main", commit: "HEAD" },
-    filter: { expression: expression(version) },
+    filter,
   });
   if (!trigger.endpoint_url)
     throw Error("Missing webhook endpoint. Check the disabled trigger.");
@@ -194,7 +210,7 @@ export async function begin(
       url: "https://github.com/zhming0/kitereviewer",
       redirect_url: callback,
       hook_attributes: { url: trigger.endpoint_url, active: true },
-      public: false,
+      public: s.accounts.length > 0,
       default_permissions: {
         contents: s.approve ? "write" : "read",
         pull_requests: "write",
@@ -296,6 +312,7 @@ function read(pair: Pipeline[], id: string) {
   if (docs[0].queue !== docs[1].queue) throw Error("Mismatched queues");
   if (previous !== undefined) image(previous);
   const settings = {
+    accounts: r.KR_ACCOUNTS === undefined ? [] : JSON.parse(r.KR_ACCOUNTS),
     name: r.KR_NAME,
     cluster: pair[0].cluster_id,
     queue: docs[0].queue,
@@ -364,39 +381,52 @@ export async function changeRuntime(
   }
   const writes = pipelineWrites(api, root, docs);
   let warning: string | undefined;
-  if (expression(reviewer.version) !== expression(target)) {
-    const triggers = `${root}/${docs[1].p.slug}/triggers`;
-    const { items } = await api(triggers);
-    const matches = items.filter(
-      (t: { type: string; label: string }) =>
-        t.type === "github" && t.label === triggerLabel,
+  const before = expression(reviewer.version, reviewer.accounts);
+  const after = expression(target, reviewer.accounts);
+  if (before !== after) {
+    const write = await triggerWrite(
+      api,
+      `${root}/${docs[1].p.slug}/triggers`,
+      before,
+      after,
     );
-    const trigger = matches[0];
-    if (
-      matches.length === 1 &&
-      trigger.filter?.expression === expression(reviewer.version)
-    ) {
-      const path = `${triggers}/${trigger.id}`;
-      const read = async () => {
-        const current = await api(path);
-        if (current.type === "github" && current.label === triggerLabel)
-          return current.filter?.expression;
-      };
-      writes.push({
-        trigger: true,
-        before: trigger.filter.expression,
-        after: expression(target),
-        read,
-        patch: (expression) => api(path, "PATCH", { filter: { expression } }),
-      });
-    } else {
+    if (write) writes.push(write);
+    else
       warning =
         "No unique managed GitHub trigger matched. Check the webhook filter in Buildkite; it was left unchanged.";
-    }
   }
   // Expand the filter last on upgrade and narrow it first on rollback.
   if (action === "rollback") writes.reverse();
   return (await applyWrites(writes)) ?? warning;
+}
+
+async function triggerWrite(
+  api: Api,
+  triggers: string,
+  before: string,
+  after: string,
+): Promise<ReturnType<typeof pipelineWrites>[number] | undefined> {
+  const { items } = await api(triggers);
+  const matches = items.filter(
+    (t: { type: string; label: string }) =>
+      t.type === "github" && t.label === triggerLabel,
+  );
+  const trigger = matches[0];
+  if (matches.length === 1 && trigger.filter?.expression === before) {
+    const path = `${triggers}/${trigger.id}`;
+    const read = async () => {
+      const current = await api(path);
+      if (current.type === "github" && current.label === triggerLabel)
+        return current.filter?.expression;
+    };
+    return {
+      optionalTrigger: true,
+      before,
+      after,
+      read,
+      patch: (expression) => api(path, "PATCH", { filter: { expression } }),
+    };
+  }
 }
 
 function pipelineWrites(
@@ -407,7 +437,7 @@ function pipelineWrites(
   return docs.map(({ p, doc }) => {
     const path = `${root}/${p.slug}`;
     return {
-      trigger: false,
+      optionalTrigger: false,
       before: p.configuration,
       after: doc.toString({ lineWidth: 0 }),
       read: async () => (await api(path)).configuration,
@@ -421,7 +451,7 @@ async function applyWrites(writes: ReturnType<typeof pipelineWrites>) {
   const applied = [];
   for (const write of writes) {
     try {
-      if (write.trigger && (await write.read()) !== write.before) {
+      if (write.optionalTrigger && (await write.read()) !== write.before) {
         warning =
           "GitHub trigger changed during the update. Check the webhook filter in Buildkite; it was left unchanged.";
         continue;
@@ -496,7 +526,26 @@ export async function discover(api: Api, org: string, edit?: Reviewer) {
         }
         return true;
       });
-      await applyWrites(pipelineWrites(api, root, changed));
+      const writes = pipelineWrites(api, root, changed);
+      if (reviewer.accounts.length && !edit.accounts.length)
+        throw Error("Keep at least one allowed account on a shared reviewer.");
+      const before = expression(reviewer.version, reviewer.accounts);
+      const after = expression(reviewer.version, edit.accounts);
+      if (before !== after) {
+        const write = await triggerWrite(
+          api,
+          `${root}/${docs[1].p.slug}/triggers`,
+          before,
+          after,
+        );
+        if (!write || (await write.read()) !== before)
+          throw Error(
+            "GitHub trigger changed or is not managed. Check its filter before sharing.",
+          );
+        // Restrict deliveries before enabling shared reviews. Do not skip a failed filter update.
+        writes.unshift({ ...write, optionalTrigger: false });
+      }
+      await applyWrites(writes);
       return;
     }
   }

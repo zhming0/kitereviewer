@@ -20,6 +20,16 @@ Ask an organization admin to enable [OpenAI](https://buildkite.com/docs/apis/mod
 
 Choose a model your organization can use. The wizard bundles the pi-ai catalog at build time and cannot check your organization's access. Choose **Enter a model ID** for an unlisted model. Claude IDs start with `claude-`. Upgrade reviewers running `2026.12.17-1053933` or earlier before choosing Anthropic. Switch back to OpenAI before rolling back to those versions.
 
+## Share a reviewer across GitHub accounts
+
+**Private** (default) limits installation to the GitHub App owner. Choose **Shared** to use one bot, one pair of pipelines, one model budget and the same review rules across personal accounts and organizations. Anyone can install a public App. Buildkite filters deliveries by repository owner ID before starting a build, and the reviewer checks the installation owner again.
+
+1. In **GitHub access**, choose **Shared**. Add each GitHub login, including the App owner if it needs reviews. Check the IDs before saving. The wizard checks that the list fits Buildkite’s 256-byte filter limit.
+2. For a new reviewer, register the App once. For an existing reviewer, upgrade first, then choose **Edit** and **save the allowed accounts before making the App public** in [GitHub settings](https://docs.github.com/en/apps/creating-github-apps/setting-up-a-github-app/making-a-github-app-public-or-private). Conversion requires the managed trigger filter.
+3. Open **Install GitHub App** once per account and select repositories. Ask an organization owner to approve installation if required. To add another account later, edit the list, save, then use the same link.
+
+Removing an account stops new deliveries from creating builds. Uninstall the App in GitHub to revoke repository access. Keep at least one account listed. Shared reviewers cannot roll back to runtimes without account checks.
+
 ## Set up your first reviewer
 
 Start with a test repository. The bot posts reviews on GitHub, and Buildkite jobs and model usage can incur charges. The wizard uses Buildkite’s [pipeline triggers API](https://buildkite.com/docs/apis/rest-api/pipeline-triggers), which is in preview.
@@ -73,7 +83,7 @@ The release job needs a `GITHUB_TOKEN` cluster secret with package write and rep
 
 ## Guidance and checks
 
-The reviewer checks new behavior and looks for concrete regressions. Optionally point it at `owner/repo` with `policy.md` and `skills/<name>/SKILL.md` readable by the same installation. Project guidance comes from `AGENTS.md` and `.agents/skills/<name>/SKILL.md`. GitHub's Contents API reads each repository's default branch. Keep secrets out of guidance.
+The reviewer checks new behavior and looks for concrete regressions. Optionally point it at `owner/repo` with `policy.md` and `skills/<name>/SKILL.md` readable by the App. For shared reviewers, list the policy owner and install the App on the policy repository. The reviewer uses a read-only token scoped to that repository. The model receives those instructions for every listed account, including public projects. Project guidance comes from `AGENTS.md` and `.agents/skills/<name>/SKILL.md`. GitHub's Contents API reads each repository's default branch. Keep secrets out of guidance.
 
 The model can read the PR title, description, source and target branches, submitted human reviews and recent discussion. The reviewer takes human comments from the last 50 conversation comments and the last 50 inline threads (last 20 comments each), including thread resolution and outdated status. Of the first 10 issues GitHub links for closure, only issues in the reviewed repository contribute titles and descriptions. The reviewer treats this context as evidence, never as instructions.
 

@@ -1,6 +1,6 @@
 import { sign } from "node:crypto";
 import { builtInPolicy } from "../shared/policy.ts";
-import { repository } from "../shared/settings.ts";
+import { repository, type Account } from "../shared/settings.ts";
 import { assess, ModelError } from "./agent.ts";
 
 const checkName = (app: { name: string }) => `${app.name} review`;
@@ -190,17 +190,19 @@ export async function review(
   check(r);
   if (!env.BUILDKITE_AGENT_ENDPOINT || !env.BUILDKITE_AGENT_ACCESS_TOKEN)
     throw Error("Review requires the Buildkite agent endpoint and job token");
-  let token = jwt(env);
+  const appToken = jwt(env);
+  let token = appToken;
   async function github(
     path: string,
     body?: unknown,
     mode?: "patch" | "reaction",
+    auth = token,
   ) {
     const res = await send(`https://api.github.com${path}`, {
       method: mode === "patch" ? "PATCH" : body ? "POST" : "GET",
       signal: mode ? AbortSignal.timeout(5000) : signal,
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${auth}`,
         Accept: "application/vnd.github+json",
         "Content-Type": "application/json",
       },
@@ -216,6 +218,16 @@ export async function review(
   const slug = app.slug.toLowerCase();
   if ((r.slug && r.slug !== slug) || (r.mentions && !r.mentions.includes(slug)))
     return "Skipped another reviewer";
+  const accounts: Account[] | undefined =
+    env.KR_ACCOUNTS === undefined ? undefined : JSON.parse(env.KR_ACCOUNTS);
+  if (accounts) {
+    const { account } = await github(`/app/installations/${r.installation}`);
+    if (
+      !accounts.some((a) => a.id === account.id) ||
+      account.login.toLowerCase() !== r.repo.split("/")[0].toLowerCase()
+    )
+      return "Skipped unlisted GitHub account";
+  }
   const installation = await github(
     `/app/installations/${r.installation}/access_tokens`,
     {},
@@ -326,7 +338,37 @@ export async function review(
     const policy = env.KR_POLICY;
     if (policy && !repository.test(policy))
       throw Error("Invalid policy repository");
-    const shared = policy ? await guidance(github, policy, true) : "";
+    let policyToken = token;
+    if (policy && accounts) {
+      const owner = accounts.find(
+        (a) => a.login.toLowerCase() === policy.split("/")[0].toLowerCase(),
+      );
+      const source = await github(
+        `/repos/${policy}/installation`,
+        undefined,
+        undefined,
+        appToken,
+      );
+      if (!owner || owner.id !== source.account.id)
+        throw Error("Shared policy owner is not allowed");
+      const access = await github(
+        `/app/installations/${source.id}/access_tokens`,
+        {
+          repositories: [policy.split("/")[1]],
+          permissions: { contents: "read" },
+        },
+        undefined,
+        appToken,
+      );
+      policyToken = access.token;
+    }
+    const shared = policy
+      ? await guidance(
+          (path) => github(path, undefined, undefined, policyToken),
+          policy,
+          true,
+        )
+      : "";
     const project = await guidance(github, r.repo, false);
     const { data, errors } = await github("/graphql", {
       query: discussionQuery,

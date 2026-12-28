@@ -180,7 +180,10 @@ test("register disabled, bind secrets to review builds, rediscover and edit with
   );
   assert.equal((await get()).everyone, false);
   assert.equal(parse(worker.configuration).env.KR_EVERYONE, "false");
-  assert.equal(parse(worker.configuration).steps[0].command, "node /app/runtime/index.ts review");
+  assert.equal(
+    parse(worker.configuration).steps[0].command,
+    "node /app/runtime/index.ts review",
+  );
   assert.match(worker.configuration, /# maintained by the user/);
   worker.configuration = worker.configuration.replace(
     'KR_VERSION: "1"',
@@ -211,6 +214,8 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", {
 });
 for (const [approve, clean, change, expected] of [
   [false, true, "", "COMMENT"],
+  [false, true, "shared", "COMMENT"],
+  [false, true, "unlisted", null],
   [true, true, "", "APPROVE"],
   [true, false, "", "COMMENT"],
   [true, true, "push", null],
@@ -236,6 +241,13 @@ for (const [approve, clean, change, expected] of [
         KR_APPROVE: String(approve),
         KR_EVERYONE: change.startsWith("everyone-") ? "true" : undefined,
         KR_POLICY: "team/standards",
+        KR_ACCOUNTS:
+          change === "shared" || change === "unlisted"
+            ? JSON.stringify([
+                { login: "northstar", id: 31 },
+                { login: "team", id: 42 },
+              ])
+            : undefined,
         KR_MODEL: "gpt-4.1",
         BUILDKITE_AGENT_ENDPOINT: "https://agent.example.org/v3/",
         BUILDKITE_AGENT_ACCESS_TOKEN: "job-token",
@@ -244,6 +256,22 @@ for (const [approve, clean, change, expected] of [
         const path = new URL(String(url)).pathname;
         const headers = new Headers(init?.headers);
         if (path === "/app") return Response.json({ slug: "scout" });
+        if (path === "/app/installations/1")
+          return Response.json({
+            account: {
+              login: "northstar",
+              id: change === "unlisted" ? 32 : 31,
+            },
+          });
+        if (path === "/repos/team/standards/installation")
+          return Response.json({ id: 9, account: { id: 42 } });
+        if (path === "/app/installations/9/access_tokens") {
+          assert.deepEqual(JSON.parse(String(init?.body)), {
+            repositories: ["standards"],
+            permissions: { contents: "read" },
+          });
+          return Response.json({ token: "policy-only" });
+        }
         if (path === "/app/installations/1/access_tokens") {
           const [header, payload, signature] = headers
             .get("Authorization")!
@@ -259,7 +287,13 @@ for (const [approve, clean, change, expected] of [
           );
           return Response.json({ token: "installation" });
         }
-        assert.equal(headers.get("Authorization"), "Bearer installation");
+        assert.equal(
+          headers.get("Authorization"),
+          change === "shared" &&
+            path.startsWith("/repos/team/standards/contents/")
+            ? "Bearer policy-only"
+            : "Bearer installation",
+        );
         if (path === "/repos/northstar/store/collaborators/piper/permission") {
           if (change === "forbidden")
             return new Response(null, { status: 403 });
@@ -336,6 +370,11 @@ for (const [approve, clean, change, expected] of [
     if (change === "forbidden") {
       await assert.rejects(result, /GitHub request failed: 403/);
       assert.equal(post, null);
+      return;
+    }
+    if (change === "unlisted") {
+      assert.match(await result, /unlisted/);
+      assert.equal(reads, 0);
       return;
     }
     await result;
