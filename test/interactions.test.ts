@@ -148,6 +148,9 @@ for (const [scenario, event, expected] of [
   ["empty repeat", rerun, "success"],
   ["duplicate", rerun, "success"],
   ["moved", mention, "skipped"],
+  ["linked skills", rerun, "success"],
+  ["broken skills link", rerun, "success"],
+  ["guidance denied", rerun, "failure"],
   ["model failure", mention, "failure"],
   ["cancelled", mention, "cancelled"],
 ] as const)
@@ -213,9 +216,30 @@ for (const [scenario, event, expected] of [
             assert.ok(!init?.signal?.aborted);
             if (scenario === "model failure")
               assert.equal(body.output.title, "OpenAI unavailable (HTTP 503)");
+            if (scenario === "guidance denied") {
+              assert.match(body.output.title, /project guidance.*403/i);
+              assert.doesNotMatch(body.output.summary, /Check success/);
+            }
             conclusion = body.conclusion;
             return Response.json({});
           case "/repos/acme/shop/contents/.agents/skills":
+            if (scenario === "guidance denied")
+              return new Response(null, { status: 403 });
+            if (
+              scenario === "linked skills" ||
+              scenario === "broken skills link"
+            )
+              return Response.json({ type: "symlink", target: "../skills" });
+            return new Response(null, { status: 404 });
+          case "/repos/acme/shop/contents/skills":
+            if (scenario === "broken skills link")
+              return new Response(null, { status: 404 });
+            return Response.json([{ type: "dir", name: "cart" }]);
+          case "/repos/acme/shop/contents/skills/cart/SKILL.md":
+            return Response.json({
+              encoding: "base64",
+              content: Buffer.from("Check cart totals").toString("base64"),
+            });
           case "/repos/acme/shop/contents/AGENTS.md":
             return new Response(null, { status: 404 });
           case "/graphql":
@@ -296,6 +320,8 @@ for (const [scenario, event, expected] of [
         assessed = true;
         assert.equal(head, sha);
         assert.ok(!system.includes(pr.body));
+        if (scenario === "linked skills")
+          assert.match(system, /Check cart totals/);
         assert.deepEqual(context, {
           title: pr.title,
           description: pr.body,
@@ -344,11 +370,12 @@ for (const [scenario, event, expected] of [
         };
       },
     );
-    if (expected === "failure") await assert.rejects(result, /503/);
+    if (scenario === "guidance denied") await assert.rejects(result, /403/);
+    else if (expected === "failure") await assert.rejects(result, /503/);
     else if (expected === "cancelled") await assert.rejects(result, /abort/i);
     else await result;
     assert.equal(started, expected !== null);
-    assert.equal(assessed, expected !== null);
+    assert.equal(assessed, expected !== null && scenario !== "guidance denied");
     assert.equal(conclusion, expected);
     assert.deepEqual(
       reactions,
@@ -359,6 +386,8 @@ for (const [scenario, event, expected] of [
     assert.equal(
       posted,
       scenario === "mention" ||
+        scenario === "linked skills" ||
+        scenario === "broken skills link" ||
         scenario === "reaction denied" ||
         scenario === "direct request",
     );

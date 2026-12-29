@@ -1,4 +1,5 @@
 import { sign } from "node:crypto";
+import { posix } from "node:path";
 import { builtInPolicy } from "../shared/policy.ts";
 import { repository, type Account } from "../shared/settings.ts";
 import { assess, ModelError } from "./agent.ts";
@@ -118,6 +119,9 @@ function jwt(env: NodeJS.ProcessEnv) {
   return `${data}.${sign("RSA-SHA256", Buffer.from(data), env.KR_KEY!).toString("base64url")}`;
 }
 
+// Only publish messages we control to the PR, never raw exceptions or logs.
+class ReviewError extends Error {}
+
 async function guidance(
   get: (path: string) => Promise<any>,
   repo: string,
@@ -125,22 +129,46 @@ async function guidance(
 ) {
   // GitHub's Contents API defaults to the repository's default branch, even for fork PRs.
   const root = `/repos/${repo}/contents/`;
-  const skills = shared ? "skills" : ".agents/skills";
+  let skills = shared ? "skills" : ".agents/skills";
   const file = shared ? "policy.md" : "AGENTS.md";
-  const entries = (await get(root + skills)) ?? [];
+  let entries = (await get(root + skills)) ?? [];
+  // Contents returns a symlink object instead of listing the target directory.
+  if (
+    entries.type === "symlink" &&
+    typeof entries.target === "string" &&
+    !posix.isAbsolute(entries.target)
+  ) {
+    const target = posix.join(posix.dirname(skills), entries.target);
+    if (target !== ".." && !target.startsWith("../")) {
+      skills =
+        target === "."
+          ? ""
+          : target.split("/").map(encodeURIComponent).join("/");
+      entries = await get(root + skills);
+    }
+  }
+  if (!Array.isArray(entries)) {
+    console.warn(
+      `Skipping optional skills: could not resolve ${repo}/${skills} to a directory.`,
+    );
+    entries = [];
+  }
   const paths = [
     file,
     ...entries
       .filter((e: any) => e.type === "dir")
-      .map((e: any) => `${skills}/${encodeURIComponent(e.name)}/SKILL.md`),
+      .map((e: any) =>
+        posix.join(skills, encodeURIComponent(e.name), "SKILL.md"),
+      ),
   ];
   const instructions = [];
   for (const path of paths) {
     const item = await get(root + path);
     if (!item && shared && path === file)
-      throw Error("Shared policy.md unavailable");
+      throw new ReviewError("Shared policy.md unavailable");
     if (!item) continue;
-    if (item.encoding !== "base64") throw Error("Unsupported guidance file");
+    if (item.encoding !== "base64")
+      throw new ReviewError("Unsupported guidance file");
     instructions.push(
       `${repo}/${path}:\n${Buffer.from(item.content, "base64").toString()}`,
     );
@@ -209,7 +237,7 @@ export async function review(
       body: JSON.stringify(body),
     });
     if (res.status === 404 && path.includes("/contents/")) return null;
-    if (!res.ok) throw Error(`GitHub request failed: ${res.status}`);
+    if (!res.ok) throw new ReviewError(`GitHub request failed: ${res.status}`);
     return res.json();
   }
   if (r.appId && String(r.appId) !== env.KR_APP)
@@ -306,12 +334,16 @@ export async function review(
           conclusion,
           output: {
             title,
-            summary: `${title} for PR #${r.number}. Check success means the review completed, regardless of approval.`,
+            summary:
+              conclusion === "failure"
+                ? `${title}. Open Details for the Buildkite log for PR #${r.number}.`
+                : `${title} for PR #${r.number}. Check success means the review completed, regardless of approval.`,
           },
         },
         "patch",
       );
   }
+  let stage = "loading shared policy";
   let outcome;
   try {
     outcome = await submit(pr);
@@ -320,7 +352,9 @@ export async function review(
     else
       await finish(
         "failure",
-        error instanceof ModelError ? error.message : "Review failed",
+        error instanceof ModelError
+          ? error.message
+          : `Review failed while ${stage}${error instanceof ReviewError ? `: ${error.message}` : ""}`,
       );
     throw error;
   }
@@ -337,7 +371,7 @@ export async function review(
   async function submit({ trusted, base, pull }: NonNullable<typeof pr>) {
     const policy = env.KR_POLICY;
     if (policy && !repository.test(policy))
-      throw Error("Invalid policy repository");
+      throw new ReviewError("Invalid policy repository");
     let policyToken = token;
     if (policy && accounts) {
       const owner = accounts.find(
@@ -350,7 +384,7 @@ export async function review(
         appToken,
       );
       if (!owner || owner.id !== source.account.id)
-        throw Error("Shared policy owner is not allowed");
+        throw new ReviewError("Shared policy owner is not allowed");
       const access = await github(
         `/app/installations/${source.id}/access_tokens`,
         {
@@ -369,14 +403,16 @@ export async function review(
           true,
         )
       : "";
+    stage = "loading project guidance";
     const project = await guidance(github, r.repo, false);
+    stage = "reading the PR discussion";
     const { data, errors } = await github("/graphql", {
       query: discussionQuery,
       variables: { id: pull.node_id },
     });
     const discussion = data?.node;
     if (!discussion?.comments || !discussion.reviewThreads)
-      throw Error("GitHub PR discussion unavailable");
+      throw new ReviewError("GitHub PR discussion unavailable");
     const {
       comments,
       reviewThreads,
@@ -421,6 +457,7 @@ export async function review(
       .join("\n\n")
       .slice(-24000);
     const system = `${builtInPolicy}\n${shared}\n${project}`;
+    stage = "running the review agent";
     const { body, clean } = await runAgent(
       env,
       {
@@ -455,6 +492,7 @@ export async function review(
       signal,
     );
     signal?.throwIfAborted();
+    stage = "rechecking the pull request";
     const latest = await current();
     if (!latest || latest.base !== base) return "Skipped outdated pull request";
     if (!everyone && !latest.trusted) return "Skipped untrusted pull request";
@@ -469,6 +507,7 @@ export async function review(
           previous.some((item) => item.body.trim() === body.trim())
     )
       return "Nothing new to post";
+    stage = "posting the review";
     await github(`${path}/reviews`, {
       body: body.trim() || "No outstanding findings.",
       event,
